@@ -1,0 +1,13 @@
+#!/bin/sh
+
+archivo="${LISTEN_FILE:-/run/lydarr/escucha}"
+{ read -r direccion && read -r puerto && read -r base; } < "$archivo" || exit 1
+
+case "$direccion" in
+    "" | "*" | 0.0.0.0) host=127.0.0.1 ;;
+    *:*) host="[$direccion]" ;;
+    *) host=$direccion ;;
+esac
+base=${base#/}
+
+exec wget -q -O /dev/null -T 5 "http://${host}:${puerto}/${base:+$base/}ping"

@@ -1,0 +1,10 @@
+#!/usr/bin/with-contenv bash
+
+umask "${UMASK:-022}"
+cd /app/backend || exit 1
+
+if [[ -z ${LSIO_NON_ROOT_USER} ]]; then
+    exec s6-setuidgid abc /lsiopy/bin/python -m app
+else
+    exec /lsiopy/bin/python -m app
+fi

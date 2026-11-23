@@ -1,0 +1,22 @@
+#!/usr/bin/with-contenv bash
+
+mkdir -p /run/lydarr
+
+if [[ -z ${LSIO_NON_ROOT_USER} ]]; then
+    lsiown abc:abc /run/lydarr
+    lsiown -R abc:abc /config
+    if [[ ${BACKUPS_DIR} == /?* ]]; then
+        respaldos=$(realpath -m -- "${BACKUPS_DIR}")
+        if [[ ${respaldos} == / || /config/ == "${respaldos%/}/"* ]]; then
+            echo "BACKUPS_DIR=${BACKUPS_DIR} is / or holds /config; not changing its owner"
+        else
+            mkdir -p "${respaldos}"
+            if ! s6-setuidgid abc test -w "${respaldos}"; then
+                echo "BACKUPS_DIR=${BACKUPS_DIR}: giving the folder to abc so Lydarr can write backups"
+                chown abc:abc "${respaldos}"
+            fi
+            find "${respaldos}" -maxdepth 1 -name 'lydarr_*' ! -user abc \
+                -exec chown -h abc:abc {} +
+        fi
+    fi
+fi

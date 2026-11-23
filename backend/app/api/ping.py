@@ -1,0 +1,9 @@
+from __future__ import annotations
+from fastapi import APIRouter
+
+router = APIRouter(tags=["ping"])
+
+
+@router.get("/ping")
+async def ping() -> dict[str, str]:
+    return {"status": "OK"}

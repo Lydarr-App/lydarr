@@ -1,0 +1,27 @@
+.quaver {
+  --quaver-opacity: 0.05;
+  --quaver-tile: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300'%3E%3Cg id='n'%3E%3Cellipse cx='5.4' cy='16.6' rx='5.1' ry='3.7' transform='rotate(-20 5.4 16.6)'/%3E%3Crect x='9.3' y='0' width='1.7' height='16.4' rx='.85'/%3E%3Cpath d='M11 0c3.6 1.1 6.4 2.7 6.4 5.6 0 1.5-.7 2.6-1.9 3.4.3-2.6-1.7-4.3-4.5-5.5z'/%3E%3C/g%3E%3Cuse href='%23n' transform='translate(30 38) rotate(-8) scale(.9)'/%3E%3Cuse href='%23n' transform='translate(188 20) rotate(14) scale(.68)'/%3E%3Cuse href='%23n' transform='translate(108 132) rotate(-19) scale(1.05)'/%3E%3Cuse href='%23n' transform='translate(252 166) rotate(6) scale(.8)'/%3E%3Cuse href='%23n' transform='translate(48 224) rotate(21) scale(.62)'/%3E%3Cuse href='%23n' transform='translate(172 256) rotate(-12) scale(.95)'/%3E%3C/svg%3E");
+}
+
+.quaver.is-page {
+  --quaver-opacity: 0.045;
+}
+
+:where(.quaver) {
+  position: relative;
+}
+
+:where(.quaver) > * {
+  position: relative;
+}
+
+.quaver::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: '';
+  background-color: var(--text);
+  opacity: var(--quaver-opacity);
+  mask-image: var(--quaver-tile);
+  mask-size: 300px 300px;
+}

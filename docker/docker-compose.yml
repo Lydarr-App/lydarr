@@ -1,0 +1,33 @@
+# Lydarr, on its own. Copy this into your docker-compose.yml, or run it as it is.
+# Everything else is set in the web interface, by the setup that opens on the first
+# start: the Lidarr connection, where your music is, LRCLIB and the rest. Do not add
+# LIDARR_URL or LIDARR_API_KEY here; they are not needed. See README.md.
+
+services:
+  lydarr:
+    container_name: lydarr
+    image: ghcr.io/lydarr-app/lydarr:latest
+    restart: unless-stopped
+    environment:
+      - PUID=1000                  # the same user Lidarr runs as
+      - PGID=1000                  # the same group Lidarr runs as
+      - TZ=Etc/UTC                 # your time zone, e.g. Europe/London
+    volumes:
+      # Database, logs and backups. On a local disk: not a network share, and not
+      # a Windows drive seen from WSL.
+      - /path/to/lydarr/config:/config
+      # Your music, EXACTLY as Lidarr mounts it: the same host folder at the same
+      # container path. One line per Lidarr root folder.
+      - /path/to/music:/music
+      # Optional: music Lidarr does not manage, for Settings › Library › Your own folders.
+      # - /path/to/other/music:/music_own
+    ports:
+      - 8585:8585
+    # The image already checks /ping on the port and URL base set in Settings; this
+    # only makes it visible in the compose file.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/lydarr-healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3

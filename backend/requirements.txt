@@ -1,0 +1,14 @@
+fastapi
+uvicorn[standard]
+pydantic-settings
+python-multipart
+
+sqlalchemy[asyncio]>=2.0
+aiosqlite
+alembic
+
+apscheduler
+
+httpx
+
+mutagen
