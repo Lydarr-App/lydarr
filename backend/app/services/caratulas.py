@@ -107,7 +107,7 @@ async def _ask(
                 leido += len(trozo)
                 if leido > tope:
                     log.warning(
-                        "The cover %s from Lidarr is over the %d KB limit, so it was not kept. Raise cover_max_size_kb if this is normal.",
+                        "The cover %s from Lidarr is over the %d KB limit, so it was not kept. Raise Largest cover shown in Settings, Library, Scanning if this is normal.",
                         path,
                         get_app_settings().cover_max_size_kb,
                     )

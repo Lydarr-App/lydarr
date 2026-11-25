@@ -79,7 +79,9 @@ async function request<T>(method: string, path: string, options: {
     }
     catch (error) {
         if (error instanceof DOMException && error.name === 'TimeoutError') {
-            throw new ApiError(0, 'Lydarr stopped answering. The action may still be running — check Tasks.', true);
+            throw new ApiError(0, method === 'GET'
+                ? 'Lydarr took too long to answer. It may be busy with a scan; try again in a moment.'
+                : 'Lydarr stopped answering. The action may still be running — check Tasks.', true);
         }
         throw error;
     }

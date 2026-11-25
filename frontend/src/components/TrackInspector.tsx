@@ -83,6 +83,8 @@ interface Inspection {
             id: string;
             ok: boolean;
             noted?: boolean;
+            pending?: boolean;
+            checkedByYou?: boolean;
         }[];
         acceptedInvalid?: boolean;
         attempts?: number;
@@ -103,6 +105,8 @@ const CHECKS: Record<string, string> = {
     encoding: 'UTF-8 without a byte order mark',
     line_endings: 'Unix line endings',
     unreadable_file: 'The file can be opened and read at all',
+    ends_early: 'The lyric reaches near the end of the audio',
+    other_version: 'The lyric matches this version of the song',
 };
 const NO_LYRIC: Record<string, string> = {
     not_found: 'LRCLIB returned no result. It is queued for the weekly retry, which exists because their coverage keeps growing.',
@@ -312,7 +316,13 @@ function Validation({ detail }: {
             <span className="check-name mono">{check.id.replace(/_/g, ' ')}</span>
             <span className="check-detail">
               {enTabla(CHECKS, check.id) ?? ''}
-              {!check.ok && check.noted ? ' — noted, the lyric is still valid' : ''}
+              {check.pending
+                    ? ' — waiting in Lyrics Review'
+                    : check.checkedByYou
+                        ? ' — checked by you in Lyrics Review'
+                        : !check.ok && check.noted
+                            ? ' — noted, the lyric is still valid'
+                            : ''}
             </span>
           </div>);
         })}

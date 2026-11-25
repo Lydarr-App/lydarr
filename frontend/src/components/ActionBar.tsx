@@ -64,8 +64,6 @@ interface Action {
     phrases?: Record<string, string>;
     progressTask?: string;
     confirm?: boolean;
-    soon?: boolean;
-    why?: string;
 }
 export const REFRESH_STAGES = ['catalogue', 'disk', 'reconcile', 'snapshot'];
 const REFRESH_PHRASES: Record<string, string> = {
@@ -216,13 +214,6 @@ export function ActionBar({ scope, id, name, onDone, }: {
             stats: cifrasDeBusqueda,
             summarize: resumenDeBusqueda,
         },
-        {
-            label: 'Resolve covers via work',
-            path: '',
-            soon: true,
-            why: 'Resolving a cover through its MusicBrainz work is planned for a later version.',
-            summarize: () => '',
-        },
     ];
     const esconder = useCallback(() => {
         setOutcome(null);
@@ -337,12 +328,9 @@ export function ActionBar({ scope, id, name, onDone, }: {
             onDone?.();
     }
     return (<div className="actions">
-      {actions.map((action) => action.soon ? (<button key={action.label} className="btn" disabled title={action.why}>
-            {action.label}
-            <span className="actions-soon">SOON</span>
-          </button>) : (<button key={action.label} className={`btn${action.primary ? ' btn-primary' : ''}`} onClick={() => (action.confirm ? setConfirmando(action) : run(action))} disabled={busy !== null || ajena(action)} title={ajena(action) ? MOTIVO_AJENA : action.why}>
-            {textoBoton(action)}
-          </button>))}
+      {actions.map((action) => (<button key={action.label} className={`btn${action.primary ? ' btn-primary' : ''}`} onClick={() => (action.confirm ? setConfirmando(action) : run(action))} disabled={busy !== null || ajena(action)} title={ajena(action) ? MOTIVO_AJENA : undefined}>
+          {textoBoton(action)}
+        </button>))}
 
       
       {confirmando && (<BuscarDeNuevo scope={scope} id={id} name={name} onCancel={() => setConfirmando(null)} onConfirm={(replaceManual) => {

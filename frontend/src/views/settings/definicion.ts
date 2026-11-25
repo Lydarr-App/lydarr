@@ -513,6 +513,12 @@ export const SUBPAGES: Subpage[] = [
                         control: { kind: 'number', min: 1, max: 8 },
                     },
                     {
+                        key: 'cover_max_size_kb',
+                        label: 'Largest cover shown',
+                        note: 'covers embedded in your files, or from Lidarr, larger than this are not shown in Lydarr, and the log says so. Your files are never touched. High-resolution covers often pass 4 MB',
+                        control: { kind: 'number', min: 1, max: 65536, unit: 'KB' },
+                    },
+                    {
                         key: 'scan_commit_batch_size',
                         internal: true,
                         label: 'Commit batch',

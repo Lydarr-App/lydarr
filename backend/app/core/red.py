@@ -63,6 +63,18 @@ def _implied_prefix(texto: str) -> int:
     return 32 - 8 * ceros
 
 
+def network_list(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        partes: list[object] = list(value.split(","))
+    elif isinstance(value, list | tuple):
+        partes = list(value)
+    else:
+        partes = [value]
+    return [str(parte).strip() for parte in partes if str(parte).strip()]
+
+
 def parse_networks(values: tuple[str, ...] | list[str]) -> list[Network]:
     return [parse_network(value) for value in values if value.strip()]
 

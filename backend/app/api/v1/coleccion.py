@@ -224,6 +224,13 @@ def _taken_names(folder: Path) -> set[str]:
         return set()
 
 
+def _exact_name_exists(path: Path) -> bool:
+    try:
+        return path.name in os.listdir(path.parent)
+    except OSError:
+        return False
+
+
 class RenameRequest(BaseModel):
     ids: list[RowId] = Field(min_length=1, max_length=BATCH_MAX)
     template: str = Field(default="{artist} - {title}", min_length=1, max_length=200)
@@ -336,6 +343,21 @@ async def fix_tags(body: TagsRequest, session: Session) -> dict[str, Any]:
     return {"artist": item.tag_artist, "title": item.tag_title}
 
 
+def _renombrar(origen: Path, destino: Path) -> None:
+    if path_key(origen) != path_key(destino):
+        move_verified(origen, destino)
+        return
+    temporal = origen.with_name(f".{origen.name}.lydarr-renombrando")
+    move_verified(origen, temporal)
+    try:
+        move_verified(temporal, destino)
+    except MovedButUnverified:
+        raise
+    except (OSError, PathValidationError):
+        move_verified(temporal, origen)
+        raise
+
+
 @router.post("/collection/rename", summary="Rename files, with their .lrc")
 async def rename_in_collection(body: RenameRequest, session: Session) -> dict[str, Any]:
     resultados: list[dict[str, Any]] = []
@@ -361,13 +383,19 @@ async def rename_in_collection(body: RenameRequest, session: Session) -> dict[st
             continue
         destino = origen.with_name(f"{nombre}{origen.suffix}")
         clave = path_key(destino)
-        if clave == path_key(origen):
+        if destino.name == origen.name:
             resultados.append(
                 {"id": file_id, "from": str(origen), "to": str(destino), "same": True}
             )
             continue
-        tomados = await asyncio.to_thread(_taken_names, destino.parent)
-        if clave in reservados or destino.name.lower() in tomados:
+        solo_mayusculas = clave == path_key(origen)
+        ocupado = (
+            await asyncio.to_thread(_exact_name_exists, destino)
+            if solo_mayusculas
+            else destino.name.lower()
+            in await asyncio.to_thread(_taken_names, destino.parent)
+        )
+        if clave in reservados or ocupado:
             resultados.append({"id": file_id, "refused": True, "reason": "name_taken"})
             continue
         reservados.add(clave)
@@ -380,7 +408,7 @@ async def rename_in_collection(body: RenameRequest, session: Session) -> dict[st
         compañero = lyric_file_for(origen, link.lrc_path if link else None)
         try:
             lleva_lrc = await asyncio.to_thread(presencia.exists, compañero)
-            await asyncio.to_thread(move_verified, origen, destino)
+            await asyncio.to_thread(_renombrar, origen, destino)
         except MovedButUnverified as error:
             log.warning("Renamed but not verified: %s", error)
         except (OSError, PathValidationError) as error:
@@ -395,7 +423,7 @@ async def rename_in_collection(body: RenameRequest, session: Session) -> dict[st
         if lleva_lrc:
             esperado = destino.with_suffix(compañero.suffix)
             try:
-                await asyncio.to_thread(move_verified, compañero, esperado)
+                await asyncio.to_thread(_renombrar, compañero, esperado)
                 lrc_destino = str(esperado)
             except (OSError, PathValidationError, MovedButUnverified) as error:
                 log.warning("The audio was renamed but its .lrc was not: %s", error)

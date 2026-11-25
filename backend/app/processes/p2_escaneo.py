@@ -61,6 +61,7 @@ from app.services.tareas import report_progress, task_run
 log = get_logger("Scanner")
 TASK_NAME = "scan_library"
 TASK_COLLECTION = "scan_collection"
+PHASE_READING = "Reading & hashing files"
 MESSAGE_ROOT_UNAVAILABLE = "library_root_unavailable"
 MESSAGE_SCAN_INCOMPLETE = "scan_incomplete"
 MESSAGE_MISSING_THRESHOLD = "missing_files_threshold_exceeded"
@@ -465,7 +466,7 @@ async def _scan_one(
     )
     report_progress(
         tarea,
-        phase="Reading files",
+        phase=PHASE_READING,
         current=0,
         total=len(walk.paths),
         detail=f"{len(walk.paths)} audio files found",
@@ -730,7 +731,7 @@ async def _process(
         leidos += 1
         report_progress(
             tarea,
-            phase="Reading files",
+            phase=PHASE_READING,
             current=leidos,
             total=len(paths),
             detail=path.parent.name,

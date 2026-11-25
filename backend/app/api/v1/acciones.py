@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from app.api.deps import BATCH_MAX, Session
-from app.clients.lidarr import LidarrAuthError, LidarrError, LidarrNotFound
+from app.clients.lidarr import LidarrAuthError, LidarrBusy, LidarrError, LidarrNotFound
 from app.core.registro import get_logger
 from app.db.base import RowId
 from app.db.enums import FileStatus
@@ -111,6 +111,8 @@ async def _run_sync(coroutine: Any) -> Any:
     except LidarrAuthError as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
     except LidarrNotFound as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    except LidarrBusy as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
     except LidarrError as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error

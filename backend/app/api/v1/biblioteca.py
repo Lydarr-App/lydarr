@@ -19,6 +19,7 @@ from app.db.enums import (
     ON_DISK,
     ActionType,
     CatalogStatus,
+    EntityType,
     FileStatus,
     LyricsSource,
     LyricsStatus,
@@ -28,7 +29,16 @@ from app.db.enums import (
     needs_decision,
     unresolved_kind,
 )
-from app.db.models import Album, Artist, File, FileLyrics, ForeignFile, Lyrics, Track
+from app.db.models import (
+    ActionLog,
+    Album,
+    Artist,
+    File,
+    FileLyrics,
+    ForeignFile,
+    Lyrics,
+    Track,
+)
 from app.processes.p4_letras import next_retry_at, sin_duracion_fiable
 from app.services import (
     comparar_lrc,
@@ -1101,7 +1111,9 @@ async def _inspection(
             "artistName": artist.name if artist else None,
         },
         "tags": _tag_fields(item),
-        "lyric": _lyric_fields(item, link, lyric, detail, settings),
+        "lyric": _lyric_fields(
+            item, link, lyric, detail, settings, await _dudas_zanjadas(session, lyric)
+        ),
         "attempts": attempts_of(lyric.match_trace) if lyric else [],
         "nextRetry": next_retry_at(
             lyric, sin_duracion_fiable=await sin_duracion_fiable(session, lyric.id)
@@ -1234,12 +1246,48 @@ def _lrclib_entry(lyric: Lyrics | None) -> dict[str, Any]:
     }
 
 
+async def _dudas_zanjadas(session: Session, lyric: Lyrics | None) -> set[str]:
+    if lyric is None:
+        return set()
+    filas = await session.scalars(
+        select(ActionLog.detail).where(
+            ActionLog.action == ActionType.REVIEW_RESOLVED,
+            ActionLog.entity_type == EntityType.LYRICS,
+            ActionLog.entity_id == lyric.id,
+        )
+    )
+    return {
+        str(detalle["doubt"])
+        for detalle in filas
+        if isinstance(detalle, dict)
+        and detalle.get("decision") == "keep"
+        and detalle.get("doubt")
+    }
+
+
+def _comprobaciones_de_version(
+    lyric: Lyrics | None, zanjadas: set[str]
+) -> list[dict[str, Any]]:
+    duda = lyric.version_doubt if lyric else None
+    return [
+        {
+            "id": tipo.value,
+            "ok": duda is not tipo,
+            "noted": duda is tipo,
+            "pending": duda is tipo,
+            "checkedByYou": duda is not tipo and tipo.value in zanjadas,
+        }
+        for tipo in (VersionDoubt.ENDS_EARLY, VersionDoubt.OTHER_VERSION)
+    ]
+
+
 def _lyric_fields(
     item: File | None,
     link: FileLyrics | None,
     lyric: Lyrics | None,
     detail: LrcFile | None,
     settings: Any,
+    zanjadas: set[str] | None = None,
 ) -> dict[str, Any]:
     if detail is None:
         return {
@@ -1307,7 +1355,8 @@ def _lyric_fields(
                 ISSUE_ENCODING,
                 ISSUE_LINE_ENDINGS,
             )
-        ],
+        ]
+        + _comprobaciones_de_version(lyric, zanjadas or set()),
     }
 
 

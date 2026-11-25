@@ -114,7 +114,34 @@ const PRESENTATION: Record<string, MessagePresentation> = {
     },
     absence_pending: {
         title: 'Some files are missing, and their lyric files are waiting',
-        action: { label: 'Problem files', segments: ['problems'] },
+        action: { label: 'Tasks', segments: ['tasks'] },
+        text: (detail) => {
+            const total = Number(detail.count) || 0;
+            const escaneos = Number(detail.scans_required) || 0;
+            const fuera = Number(detail.out_of_every_root) || 0;
+            const nombrados = Array.isArray(detail.files) ? detail.files.map(String) : [];
+            const resto = total - nombrados.length;
+            return [
+                `${total === 1 ? 'A file is' : `${total} files are`} no longer where Lydarr last saw ` +
+                    `${total === 1 ? 'it' : 'them'}. Lydarr keeps ${total === 1 ? 'its' : 'their'} lyric ` +
+                    `files until ${escaneos} complete scans confirm it, in case a drive was only ` +
+                    `disconnected. If you moved or deleted ${total === 1 ? 'it' : 'them'}, there is ` +
+                    'nothing to do: a moved file ' +
+                    'keeps its lyric where it is now, and a library scan from Tasks confirms it sooner.',
+                detail.scan_runs_on_its_own === false
+                    ? 'The library scan does not run on its own, so this waits until you run it from Tasks.'
+                    : '',
+                fuera > 0
+                    ? `${fuera === 1 ? 'One of them sits' : `${fuera} of them sit`} under a root folder ` +
+                        'Lydarr cannot reach, so no scan will confirm it until that folder is declared again.'
+                    : '',
+                nombrados.length
+                    ? `Missing: ${nombrados.join(', ')}${resto > 0 ? `, and ${resto} more` : ''}.`
+                    : '',
+            ]
+                .filter(Boolean)
+                .join(' ');
+        },
     },
     discarded_files_old: {
         title: 'Some files have been sitting in the recycle bin for a while',

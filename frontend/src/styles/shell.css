@@ -3312,15 +3312,6 @@ button.page-tab {
   cursor: default;
 }
 
-.actions-soon {
-  font: 600 8.5px/1 var(--font-mono);
-  letter-spacing: 0.6px;
-  color: var(--text-dim);
-  border: 1px solid var(--border-input);
-  border-radius: var(--radius-chip);
-  padding: 2px 4px;
-}
-
 .stages {
   display: flex;
   flex-direction: column;

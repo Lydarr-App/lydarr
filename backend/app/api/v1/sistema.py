@@ -46,7 +46,7 @@ from app.core.planificador import (
     build_schedule,
     get_scheduler,
 )
-from app.core.red import NetworkError, is_local, parse_network
+from app.core.red import NetworkError, is_local, network_list, parse_network
 from app.core.registro import configure_logging, get_logger
 from app.core.settings_store import (
     HOST_FIELDS,
@@ -854,18 +854,13 @@ def _check_access(changes: dict[str, Any], request: Request) -> None:
         and metodo == "except_local"
         and (not (usuario and resumen))
         and is_local(request)
-        and (not is_local(request, _como_lista(redes)))
+        and (not is_local(request, network_list(redes)))
     ):
         quien = request.client.host if request.client else "this device"
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"Your own address, {quien}, is not in these networks, and there is no password to sign in with. Add your network, or set a username and a password first — or nobody could sign in from here, including you.",
         )
-
-
-def _como_lista(redes: Any) -> list[str]:
-    valores = redes if isinstance(redes, list | tuple) else [redes]
-    return [str(valor) for valor in valores if str(valor).strip()]
 
 
 _RAIZ_API = "/api/v1"

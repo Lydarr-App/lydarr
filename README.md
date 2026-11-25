@@ -80,6 +80,10 @@ services:
     volumes:
       - /path/to/lydarr/config:/config
       - /path/to/music:/music      # exactly as Lidarr mounts it
+      # Optional: your own collections, music Lidarr does not manage. One line each,
+      # every one at its own path inside the container.
+      # - /path/to/my/collection:/music_own
+      # - /path/to/my/vinyl:/music_own2
     ports:
       - 8585:8585
 ```
@@ -96,6 +100,7 @@ The same file is in [`docker/docker-compose.yml`](docker/docker-compose.yml).
 | `-e TZ=Etc/UTC` | Time zone for schedules and the dates you see |
 | `-v /config` | `config.xml`, the database, logs and backups |
 | `-v /music` | Your music library. **Mount it exactly as Lidarr does** |
+| `-v /music_own` | Optional: a collection of your own, music Lidarr does not manage. Mount as many as you have, each at its own path |
 
 Everything else — the connection to Lidarr, schedules, thresholds — is set in the web
 interface, the same way it is in Lidarr.
@@ -265,7 +270,73 @@ key.
   connection in Lidarr so it tells Lydarr about imports and renames as they happen.
   Without it, Lydarr finds the same changes on its next scheduled pass.
 * **Your own folders** — music that Lidarr does not manage can get lyrics too: mount it
-  and add it in *Settings › Library › Your own folders*.
+  and add it in *Settings › Library › Your own folders*, or in the setup's *Your own
+  collection* step. You can have several: mount each one at its own path —
+  `/music_own`, `/music_own2`, `/music_vinyl`, any name you like— and add each of them.
+  An own folder cannot sit inside one of Lidarr's root folders, nor contain one.
+
+## Troubleshooting
+
+**The first scan takes a long time.** It reads every audio file whole, once, to
+fingerprint its audio stream: that is what lets Lydarr recognise a file after Lidarr
+renames or moves it. *Tasks* shows it as *Reading & hashing files*. Later scans only
+read the files that changed, and take seconds. Lydarr can be used meanwhile.
+
+**Thousands of files under *Needs review* during the first pass.** Until the first
+reconciliation runs, right after the first scan, no file has been matched against
+Lidarr's catalogue yet, so they all look uncatalogued. Wait for the first pass to finish:
+what stays there is what Lidarr really does not know.
+
+**The log says a task «is busy; retrying in 60 s».** Another pass holds what that task
+needs — the first pass holds the sync, the scan and the reconciliation from start to
+end. The task waits for its turn instead of giving up, and runs as soon as it is free.
+
+**Lydarr cannot reach Lidarr at `http://localhost:8686`.** Inside its container,
+`localhost` is Lydarr itself. Use `http://lidarr:8686` if both containers share a Docker
+network, or the address of the machine Lidarr runs on.
+
+**Behind Docker on Windows (WSL or Docker Desktop), *Your networks* does not tell your
+devices apart.** Docker hides the real addresses there, and every browser reaches
+Lydarr from the same Docker gateway, such as `172.24.0.1` — *System › About* shows the
+address Lydarr sees. A network of yours like `192.168.1.0/24` then never matches, and
+adding the Docker network would let in, without a password, anyone who reaches the
+port. Set a username and a password instead: Lydarr asks once and remembers the
+session. Through a reverse proxy, such as nginx, a password is always asked.
+
+**Pages like *Coverage* take a minute, or say Lydarr took too long to answer.** Check
+where `/config` lives. On a Windows drive seen from WSL (`/mnt/c`, `/mnt/e`…) every small
+read of the database crosses from Linux to Windows, and a page that reads the whole
+library makes thousands of them: measured, *Coverage* took 70 seconds there and
+1.2 seconds with `/config` on the WSL disk, with the same library. Stop Lydarr, copy its
+`/config` folder to a folder inside WSL, such as `/home/<you>/lydarr/config`, point the
+volume there and start it again: nothing is lost. Backups can stay on the Windows drive,
+mounted on `/config/backups`; they hold your Lidarr API key, and Lydarr cannot make them
+private there, so keep that Windows folder for your user only. Sonarr, Radarr and Plex
+keep their databases the same way.
+
+**An artist gets almost no lyrics, and LRCLIB knows them by another name.** Some
+artists are on LRCLIB under an international or transliterated name: `ВИА Гра` is there as
+`Nu Virgos`. Add the other name as an alias, in *Settings › Matching › Artist aliases*,
+or with *Also known as…* in the sheet of one of their songs without lyrics. Lydarr then
+searches again every song of that artist that has none, and keeps trying both names
+from then on. It only tries the alias when the name on the tag finds nothing, and the
+song title is checked just as strictly.
+
+**A song is not found, but the same song in your own collection is.** For songs Lidarr
+manages, Lydarr searches with Lidarr's title; for your own collection, with the title on
+the file's tag. When the two are written differently they can find different things:
+Lidarr calls one song `L.M.L` and LRCLIB has it as `ЛМЛ`, in Cyrillic, which is how the
+file's tag writes it. Lydarr does not transliterate, and short titles must match
+exactly, so `Cars` is never taken for `Cars 2`: a wrong lyric is worse than none.
+
+**A message I marked as read is still in *Messages*.** It stays there, as read, for three
+days, in case you want to look at it again; the daily *Clean up* removes it after that.
+Messages you have not read are never removed, however old: they still ask for your
+attention. The three days are `read_messages_retention_days`, from 1 to 3650, set through
+the API (`PUT /api/v1/settings`).
+
+**`10.20.30.0` or `10.20.30.0/24`?** They are the same: trailing zeros set the mask, as
+in Plex. `10.20.0.0` is `10.20.0.0/16`.
 
 ## Support
 

@@ -489,6 +489,7 @@ _CABECERAS_POR_OMISION: dict[str, str] = {
     "cache-control": "no-store",
     "x-frame-options": "DENY",
     "content-security-policy": "frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
 }
 
 

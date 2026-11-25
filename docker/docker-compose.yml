@@ -19,8 +19,10 @@ services:
       # Your music, EXACTLY as Lidarr mounts it: the same host folder at the same
       # container path. One line per Lidarr root folder.
       - /path/to/music:/music
-      # Optional: music Lidarr does not manage, for Settings › Library › Your own folders.
-      # - /path/to/other/music:/music_own
+      # Optional: your own collections, music Lidarr does not manage, for Settings ›
+      # Library › Your own folders. One line each, every one at its own path.
+      # - /path/to/my/collection:/music_own
+      # - /path/to/my/vinyl:/music_own2
     ports:
       - 8585:8585
     # The image already checks /ping on the port and URL base set in Settings; this

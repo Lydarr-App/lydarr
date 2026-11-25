@@ -70,7 +70,7 @@ class AppSettings:
     ffprobe_path: str = "ffprobe"
     ffprobe_timeout_s: int = 30
     audio_hash_timeout_s: int = 600
-    cover_max_size_kb: int = 2048
+    cover_max_size_kb: int = 10240
     cover_extract_timeout_s: int = 30
     tags_max_count: int = 200
     tag_value_max_chars: int = 4000
@@ -260,8 +260,10 @@ def _normalize(name: str, value: Any) -> Any:
         ]
     if name in _TEXTO_DE_CONFIG_XML and isinstance(value, str):
         return value.strip()
-    if name == "local_networks" and isinstance(value, (list, tuple)):
-        return [item.strip() if isinstance(item, str) else item for item in value]
+    if name == "local_networks" and isinstance(value, (str, list, tuple)):
+        from app.core.red import network_list
+
+        return network_list(value)
     if name not in ("log_level", "log_level_previous"):
         return value
     from app.core.registro import LEVELS
@@ -354,7 +356,7 @@ _RANGES: dict[str, tuple[float, float, str | tuple[str | None, str | None] | Non
     "cover_max_size_kb": (
         1,
         65536,
-        "The biggest embedded cover measured on a real library was 560 KB. Below that, covers start being dropped.",
+        "High-resolution embedded covers often pass 4 MB. Below that, covers start being dropped.",
     ),
     "cover_extract_timeout_s": (1, 600, None),
     "tags_max_count": (

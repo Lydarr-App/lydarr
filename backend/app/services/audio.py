@@ -231,7 +231,7 @@ def extract_cover(path: str | os.PathLike[str]) -> bytes | None:
         return None
     if len(completed.stdout) > tope:
         log.warning(
-            "The embedded cover of %r is %d KB, over the %d KB limit, so it was not served. Raise cover_max_size_kb if this is normal for your library.",
+            "The embedded cover of %r is %d KB, over the %d KB limit, so Lydarr does not show it; the file is untouched. Raise Largest cover shown in Settings, Library, Scanning if this is normal for your library.",
             str(path),
             len(completed.stdout) // 1024,
             settings.cover_max_size_kb,

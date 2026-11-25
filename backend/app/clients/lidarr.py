@@ -14,10 +14,28 @@ from app.core.tasa import backoff_delay
 from app.db.base import SQLITE_MAX_INT
 from app.services.audio import usable_duration
 from app.services.rutas import translate_from_lidarr
+from app.services.tareas import ExpectedStop
 
 log = get_logger("LidarrClient")
 API_PATH = "/api/v1"
 CIRCUIT_NAME = "lidarr"
+LONG_COMMANDS = frozenset(
+    {
+        "BulkMoveArtist",
+        "BulkRefreshArtist",
+        "DownloadedAlbumsScan",
+        "ManualImport",
+        "MoveArtist",
+        "RefreshAlbum",
+        "RefreshArtist",
+        "RenameArtist",
+        "RenameFiles",
+        "RescanFolders",
+        "RetagArtist",
+        "RetagFiles",
+    }
+)
+_ACTIVE_COMMAND_STATES = frozenset({"queued", "started"})
 _MAX_ROOT_FOLDERS = 100
 
 
@@ -46,6 +64,10 @@ class LidarrUnavailable(LidarrError):
 
 
 class LidarrAuthError(LidarrError):
+    pass
+
+
+class LidarrBusy(LidarrError, ExpectedStop):
     pass
 
 
@@ -226,6 +248,22 @@ class LidarrClient:
     async def get_track_files(self, artist_lidarr_id: int) -> list[LidarrTrackFile]:
         payload = await self._get("trackfile", params={"artistId": artist_lidarr_id})
         return [self._parse_track_file(item) for item in payload]
+
+    async def busy_with(self) -> list[str]:
+        payload = await self._get("command")
+        if not isinstance(payload, list):
+            return []
+        return sorted(
+            {
+                item["name"]
+                for item in payload
+                if isinstance(item, dict)
+                and isinstance(item.get("name"), str)
+                and isinstance(item.get("status"), str)
+                and (item["name"] in LONG_COMMANDS)
+                and (item["status"] in _ACTIVE_COMMAND_STATES)
+            }
+        )
 
     async def get_naming_config(self) -> LidarrNamingConfig:
         payload = await self._get("config/naming")

@@ -1,7 +1,8 @@
 from __future__ import annotations
+import asyncio
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import NamedTuple
 import httpx
 from sqlalchemy import select
@@ -12,6 +13,7 @@ from app.clients.lidarr import (
     LidarrAlbum,
     LidarrArtist,
     LidarrAuthError,
+    LidarrBusy,
     LidarrClient,
     LidarrError,
     LidarrImage,
@@ -63,6 +65,8 @@ class SyncResult:
     failed_artist: str | None = None
     conflicted_artists: list[str] = field(default_factory=list)
     message: str | None = None
+    lost_files_held: int = 0
+    lost_files_confirmed: int = 0
 
     @property
     def is_complete(self) -> bool:
@@ -168,7 +172,28 @@ async def _sync_catalog(lidarr: LidarrClient) -> SyncResult:
             len(uncataloged),
             named(uncataloged),
         )
+    limite = _limite_de_espera()
+    con_perdidas: dict[int, tuple[LidarrArtist, frozenset[int]]] = {}
+    proxima_consulta = utcnow()
     for artist in artists:
+        ocupado: list[str] = []
+        if utcnow() >= proxima_consulta:
+            ocupado = await _esperar_a_lidarr(lidarr, limite)
+            proxima_consulta = utcnow() + timedelta(
+                seconds=get_app_settings().task_retry_delay_s
+            )
+        if ocupado:
+            log.warning(
+                "Lidarr stayed busy with %s until the next sync; stopped at artist %d of %d (%s). Already synced artists are kept",
+                ", ".join(ocupado),
+                result.artists_synced + 1,
+                len(artists),
+                artist.name,
+            )
+            result.status = RunStatus.INCOMPLETE
+            result.failed_artist = artist.name
+            result.message = f"Lidarr stayed busy with {', '.join(ocupado)}; stopped at {artist.name}. The next sync completes the rest."
+            break
         try:
             payload = await _fetch_artist(lidarr, artist)
         except LidarrAuthError as error:
@@ -203,10 +228,14 @@ async def _sync_catalog(lidarr: LidarrClient) -> SyncResult:
             result.conflicted_artists.append(artist.name)
             continue
         result.artists_synced += 1
-        result.albums += counts[0]
-        result.tracks += counts[1]
-        result.rematched_tracks += counts[2]
+        result.albums += counts.albums
+        result.tracks += counts.tracks
+        result.rematched_tracks += counts.rematched
         result.covers += await _cache_artwork(payload, lidarr.transport)
+        if counts.held:
+            result.lost_files_held += len(counts.held)
+            con_perdidas[artist.lidarr_id] = (artist, counts.held)
+    await _confirmar_perdidas(lidarr, con_perdidas, limite, result)
     log.info(
         "%d of %d artists synced, %d albums, %d tracks",
         result.artists_synced,
@@ -231,6 +260,86 @@ async def _sync_catalog(lidarr: LidarrClient) -> SyncResult:
         message_key=MESSAGE_INCOMPLETE if not result.is_complete else None,
         level=MessageLevel.WARNING,
     )
+
+
+async def _ocupado(lidarr: LidarrClient) -> list[str]:
+    try:
+        return await lidarr.busy_with()
+    except LidarrError as error:
+        log.debug("Could not ask Lidarr what it is doing: %s", error)
+        return []
+
+
+async def _sin_esperar(lidarr: LidarrClient) -> None:
+    ocupado = await _ocupado(lidarr)
+    if ocupado:
+        raise LidarrBusy(
+            f"Lidarr is busy with {', '.join(ocupado)}. Try again when it finishes."
+        )
+
+
+def _limite_de_espera() -> datetime:
+    return utcnow() + timedelta(seconds=get_app_settings().lidarr_sync_interval_s)
+
+
+async def _esperar_a_lidarr(lidarr: LidarrClient, limite: datetime) -> list[str]:
+    avisado = False
+    while True:
+        ocupado = await _ocupado(lidarr)
+        if not ocupado:
+            if avisado:
+                log.info("Lidarr is free again; the sync carries on")
+            return []
+        espera = get_app_settings().task_retry_delay_s
+        if utcnow() + timedelta(seconds=espera) >= limite:
+            return ocupado
+        if not avisado:
+            log.info(
+                "Lidarr is busy with %s; the sync waits, checking every %d s",
+                ", ".join(ocupado),
+                espera,
+            )
+            avisado = True
+        await _dormir(espera)
+
+
+async def _dormir(segundos: float) -> None:
+    await asyncio.sleep(segundos)
+
+
+async def _confirmar_perdidas(
+    lidarr: LidarrClient,
+    artistas: dict[int, tuple[LidarrArtist, frozenset[int]]],
+    limite: datetime,
+    result: SyncResult,
+) -> None:
+    if not artistas:
+        return
+    sin_releer: list[str] = []
+    for artist, retenidas in artistas.values():
+        if await _esperar_a_lidarr(lidarr, limite):
+            sin_releer.append(artist.name)
+            continue
+        try:
+            stored = await _store_artist(
+                await _fetch_artist(lidarr, artist), confirmar=retenidas
+            )
+        except (LidarrError, IntegrityError) as error:
+            log.warning("Second read of %s failed: %s", artist.name, error)
+            sin_releer.append(artist.name)
+            continue
+        result.lost_files_confirmed += stored.confirmed
+        result.rematched_tracks += stored.rematched
+    log.info(
+        "%d tracks came without the file they had in Lidarr; %d confirmed on a second read: %s",
+        result.lost_files_held,
+        result.lost_files_confirmed,
+        named([artist.name for artist, _ in artistas.values()]),
+    )
+    if sin_releer:
+        aviso = f"Lidarr could not be read a second time for {named(sin_releer)}; their tracks keep their files until the next sync checks them."
+        log.warning(aviso)
+        result.message = f"{result.message} {aviso}" if result.message else aviso
 
 
 async def _resolve_artist(
@@ -280,12 +389,17 @@ async def sync_artist(
     owns_client = client is None
     lidarr = client or LidarrClient()
     try:
+        await _sin_esperar(lidarr)
         artist = await _resolve_artist(lidarr, artist_lidarr_id, mbid)
         payload = await _fetch_artist(lidarr, artist)
+        stored = await _store_artist(payload)
+        if stored.held and (not await _ocupado(lidarr)):
+            payload = await _fetch_artist(lidarr, artist)
+            stored = await _store_artist(payload, confirmar=stored.held)
     finally:
         if owns_client:
             await lidarr.aclose()
-    albums, tracks, _ = await _store_artist(payload)
+    albums, tracks = (stored.albums, stored.tracks)
     covers = await _cache_artwork(payload, transport=_transport_of(client))
     log.info(
         "Targeted sync of %s: %d albums, %d tracks, %d covers",
@@ -366,16 +480,24 @@ async def sync_album(
     owns_client = client is None
     lidarr = client or LidarrClient()
     try:
+        await _sin_esperar(lidarr)
         artist = await _resolve_artist(lidarr, artist_lidarr_id, artist_mbid)
         album = await _resolve_album(lidarr, album_lidarr_id, artist, album_mbid)
         tracks = await lidarr.get_tracks(artist.lidarr_id, album.lidarr_id)
         track_files = await lidarr.get_track_files(artist.lidarr_id)
+        guardado = await _store_album(album, tracks, track_files, artista=artist)
+        if guardado is not None and guardado.held and (not await _ocupado(lidarr)):
+            tracks = await lidarr.get_tracks(artist.lidarr_id, album.lidarr_id)
+            track_files = await lidarr.get_track_files(artist.lidarr_id)
+            guardado = await _store_album(
+                album, tracks, track_files, artista=artist, confirmar=guardado.held
+            )
     finally:
         if owns_client:
             await lidarr.aclose()
-    stored = await _store_album(album, tracks, track_files, artista=artist)
-    if stored is None:
+    if guardado is None:
         raise LidarrError("That album is not in Lydarr yet. Sync the artist first.")
+    stored = guardado.count
     covers = await _cache_covers(_as_images(album.images), _transport_of(client))
     log.info(
         "Targeted sync of album %s: %d tracks, %d covers", album.title, stored, covers
@@ -421,7 +543,9 @@ async def _store_album(
     tracks: list[LidarrTrack],
     track_files: list[LidarrTrackFile],
     artista: LidarrArtist,
-) -> int | None:
+    *,
+    confirmar: frozenset[int] = frozenset(),
+) -> TrackUpsert | None:
     async with session_scope() as session:
         fila_artista = await _artist_row(session, artista)
         if fila_artista is None:
@@ -447,9 +571,11 @@ async def _store_album(
             session, artist, [album], track_files, retire_missing=False
         )
         await session.flush()
-        count = (await _upsert_tracks(session, stored, tracks, track_files)).count
+        guardado = await _upsert_tracks(
+            session, stored, tracks, track_files, confirmar=confirmar
+        )
         row.last_synced_at = utcnow()
-        return count
+        return guardado
 
 
 def _transport_of(client: LidarrClient | None) -> httpx.AsyncBaseTransport | None:
@@ -485,7 +611,17 @@ async def _fetch_artist(lidarr: LidarrClient, artist: LidarrArtist) -> _ArtistPa
     )
 
 
-async def _store_artist(payload: _ArtistPayload) -> tuple[int, int, int]:
+class ArtistStored(NamedTuple):
+    albums: int
+    tracks: int
+    rematched: int
+    held: frozenset[int]
+    confirmed: int
+
+
+async def _store_artist(
+    payload: _ArtistPayload, *, confirmar: frozenset[int] = frozenset()
+) -> ArtistStored:
     async with session_scope() as session:
         artist_row = await _upsert_artist(session, payload.artist)
         await session.flush()
@@ -494,10 +630,20 @@ async def _store_artist(payload: _ArtistPayload) -> tuple[int, int, int]:
         )
         await session.flush()
         tracks = await _upsert_tracks(
-            session, albums_by_lidarr_id, payload.tracks, payload.track_files
+            session,
+            albums_by_lidarr_id,
+            payload.tracks,
+            payload.track_files,
+            confirmar=confirmar,
         )
         artist_row.last_synced_at = utcnow()
-    return (len(albums_by_lidarr_id), tracks.count, tracks.rematched)
+    return ArtistStored(
+        len(albums_by_lidarr_id),
+        tracks.count,
+        tracks.rematched,
+        tracks.held,
+        tracks.confirmed,
+    )
 
 
 def _release_lidarr_id(row: Artist | Album | Track, identity: str | None) -> None:
@@ -739,6 +885,8 @@ def _album_folders(track_files: list[LidarrTrackFile]) -> dict[int, str]:
 class TrackUpsert(NamedTuple):
     count: int
     rematched: int
+    held: frozenset[int] = frozenset()
+    confirmed: int = 0
 
 
 async def _upsert_tracks(
@@ -746,8 +894,12 @@ async def _upsert_tracks(
     albums: dict[int, Album],
     tracks: list[LidarrTrack],
     track_files: list[LidarrTrackFile],
+    *,
+    confirmar: frozenset[int] = frozenset(),
 ) -> TrackUpsert:
     reemparejadas = 0
+    retenidas: set[int] = set()
+    confirmadas = 0
     if not albums:
         return TrackUpsert(0, 0)
     files_by_id = {item.lidarr_id: item for item in track_files}
@@ -789,11 +941,20 @@ async def _upsert_tracks(
         row.track_number = track.track_number
         row.medium_number = track.medium_number
         row.catalog_duration_ms = track.catalog_duration_ms
-        row.has_file = track.has_file
-        row.lidarr_trackfile_id = track.track_file_id
         track_file = (
             files_by_id.get(track.track_file_id) if track.track_file_id else None
         )
+        pierde = (
+            row.in_catalog and row.lidarr_file_path is not None and (track_file is None)
+        )
+        if pierde and track.lidarr_id not in confirmar:
+            retenidas.add(track.lidarr_id)
+            seen.add(track.lidarr_id)
+            continue
+        if pierde:
+            confirmadas += 1
+        row.has_file = track.has_file
+        row.lidarr_trackfile_id = track.track_file_id
         nueva_ruta = path_key(track_file.path) if track_file else None
         if row.id is not None and row.lidarr_file_path_lower != nueva_ruta:
             reemparejadas += 1
@@ -808,7 +969,7 @@ async def _upsert_tracks(
         if row.lidarr_id is not None and row.lidarr_id not in seen:
             row.in_catalog = False
             _release_lidarr_id(row, row.track_mbid)
-    return TrackUpsert(len(seen), reemparejadas)
+    return TrackUpsert(len(seen), reemparejadas, frozenset(retenidas), confirmadas)
 
 
 async def _uncatalog_missing(synced_lidarr_ids: list[int]) -> list[str]:

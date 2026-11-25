@@ -49,7 +49,7 @@ REFRESH_LOCKS = (
 )
 _STAGES = (
     "Reading the catalogue from Lidarr",
-    "Reading files from disk",
+    "Reading & hashing files from disk",
     "Reconciling",
     "Taking the coverage snapshot",
 )

@@ -160,8 +160,9 @@ export function ArtistDetail({ id }: {
           <strong>
             {pending} catalogued {pending === 1 ? 'track has' : 'tracks have'} no file on disk.
           </strong>{' '}
-          They are pending, not missing lyrics — nothing is searched for them, because without the
-          file the real duration is unknown and Lidarr’s value could pull the wrong version.
+          {pending === 1 ? 'It is' : 'They are'} pending in Lidarr, not missing lyrics — nothing is
+          searched for {pending === 1 ? 'it' : 'them'}, because without the file the real duration
+          is unknown and Lidarr’s value could pull the wrong version.
         </div>)}
     </>);
 }

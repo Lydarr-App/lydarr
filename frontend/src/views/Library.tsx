@@ -41,7 +41,7 @@ export function Library() {
         initials?: string[];
     }>('/api/v1/artists', initial === null ? { offset } : { offset, initial }, refresco);
     useReloadWhenDone(DETAIL_LOCKS, artists.reload);
-    if (artists.loading || artists.error || !artists.data) {
+    if (!artists.data) {
         return <Placeholder query={artists} empty=""/>;
     }
     if (artists.data.total === 0 && initial === null) {

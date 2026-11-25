@@ -11,6 +11,7 @@ import { clock } from '../components/marcas';
 import { reasonLabel, reasonText, reasonTone } from './sinCatalogar';
 import { qualityLong } from '../services/calidadAudio';
 import { binLabel } from './coleccionTipos';
+import { useMoment } from '../hooks/useMoment';
 function size(bytes: number | null): string {
     if (!bytes)
         return '—';
@@ -56,8 +57,6 @@ function Contenido({ file, selected, files, node, onDone, }: {
     node: string;
     onDone: () => void;
 }) {
-    const [verTags, setVerTags] = useState(false);
-    useEffect(() => setVerTags(false), [file?.id]);
     if (selected.length > 1) {
         const bytes = files
             .filter((item) => selected.includes(item.id))
@@ -86,6 +85,30 @@ function Contenido({ file, selected, files, node, onDone, }: {
       
       <FileActions key={file.id} file={file}/>
 
+      
+      {node === 'bin' ? (<BinBlock file={file}/>) : (<FileBlocks file={file} node={node} onDone={onDone}/>)}
+    </>);
+}
+function BinBlock({ file }: {
+    file: CollectionFile;
+}) {
+    const moment = useMoment();
+    return (<Block title="IN THE BIN">
+      <KeyValue family="coleccion" label="type" value={file.emptyFolder ? 'empty folder' : (file.kind ?? '—')}/>
+      <KeyValue family="coleccion" label="date" value={file.discardedAt ? moment(file.discardedAt) : '—'}/>
+      <KeyValue family="coleccion" label="from" value={file.origin ?? 'put here outside Lydarr'} tone={file.origin ? undefined : 'mc-missing'}/>
+      <KeyValue family="coleccion" label="size" value={size(file.audio.bytes)}/>
+      <KeyValue family="coleccion" label="reason" value={binLabel(file.reason.code)}/>
+    </Block>);
+}
+function FileBlocks({ file, node, onDone, }: {
+    file: CollectionFile;
+    node: string;
+    onDone: () => void;
+}) {
+    const [verTags, setVerTags] = useState(false);
+    useEffect(() => setVerTags(false), [file.id]);
+    return (<>
       <Block title="AUDIO">
         <KeyValue family="coleccion" label="format" value={file.audio.format ?? '—'}/>
         
@@ -132,7 +155,7 @@ function Contenido({ file, selected, files, node, onDone, }: {
       </Block>
 
       
-      {verTags && (<TagsModal fileKey={file.id} name={file.name} tags={file.tags} editable={node !== 'review' && node !== 'bin'} onDone={onDone} onClose={() => setVerTags(false)}/>)}
+      {verTags && (<TagsModal fileKey={file.id} name={file.name} tags={file.tags} editable={node !== 'review'} onDone={onDone} onClose={() => setVerTags(false)}/>)}
 
       <Block title="LYRIC">
         <KeyValue family="coleccion" label="state" value={file.lyric.state ?? (file.lyric.on_disk ? 'on disk' : 'none')}/>
@@ -143,14 +166,14 @@ function Contenido({ file, selected, files, node, onDone, }: {
       </Block>
 
       
-      <Block title={node === 'bin' ? 'IN THE BIN' : 'WHY IT IS UNCATALOGUED'}>
-        {node === 'bin' ? (<KeyValue family="coleccion" label="reason" value={binLabel(file.reason.code)}/>) : (<KeyValue family="coleccion" label="reason" value={reasonLabel(file.reason)} color={reasonTone(file.reason)}/>)}
+      <Block title="WHY IT IS UNCATALOGUED">
+        <KeyValue family="coleccion" label="reason" value={reasonLabel(file.reason)} color={reasonTone(file.reason)}/>
         
         {node === 'review' && (<KeyValue family="coleccion" label="means" value={reasonText(file.reason)}/>)}
       </Block>
 
       
-      {node !== 'review' && node !== 'bin' && (<RenamePanel ids={[file.id]} onDone={onDone}/>)}
+      {node !== 'review' && <RenamePanel ids={[file.id]} onDone={onDone}/>}
     </>);
 }
 interface Preview {

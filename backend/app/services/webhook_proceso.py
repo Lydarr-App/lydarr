@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 from sqlalchemy import or_, select
 from app.clients.lidarr import CIRCUIT_NAME as LIDARR_CIRCUIT
-from app.clients.lidarr import LidarrError, LidarrNotFound
+from app.clients.lidarr import LidarrBusy, LidarrError, LidarrNotFound
 from app.core.circuito import get_circuit
 from app.core.registro import get_logger
 from app.core.settings_store import get_app_settings, is_configured
@@ -215,6 +215,11 @@ class WebhookProcessor:
                 outcome=WebhookOutcome.DEFERRED,
                 detail="Lidarr no longer has this artist; the scheduled sync updates it.",
                 **comun,
+            )
+            return
+        except LidarrBusy as error:
+            await record_run(
+                outcome=WebhookOutcome.DEFERRED, detail=str(error), **comun
             )
             return
         except LidarrNotFound as error:
