@@ -81,6 +81,10 @@ class Settings(BaseSettings):
         return self.config_dir / "mediacover"
 
     @property
+    def transcoded_dir(self) -> Path:
+        return self.config_dir / "transcoded"
+
+    @property
     def backups_path(self) -> Path:
         return self.backups_dir or self.config_dir / "backups"
 

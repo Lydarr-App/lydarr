@@ -1,4 +1,4 @@
-import { isValidElement, useCallback, useEffect, useRef, useState } from 'react';
+import { isValidElement, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { useQuery } from '../api/hooks';
 import { useMoment } from '../hooks/useMoment';
@@ -8,7 +8,7 @@ import { AllTags } from './EtiquetasArchivo';
 import { StatusChip } from './StatusChip';
 import { useAction } from '../hooks/useAction';
 import { useRecycleBin } from '../hooks/useRecycleBin';
-import { useEscape, useFocusTrap } from '../hooks/useVeil';
+import { Modal } from './Modal';
 import { LrcCompare } from './LrcCompare';
 import { ChooseAnother } from './ChooseAnother';
 import { AlsoKnownAs } from './AlsoKnownAs';
@@ -109,14 +109,16 @@ const CHECKS: Record<string, string> = {
     other_version: 'The lyric matches this version of the song',
 };
 const NO_LYRIC: Record<string, string> = {
-    not_found: 'LRCLIB returned no result. It is queued for the weekly retry, which exists because their coverage keeps growing.',
-    no_work: 'No route reached a musical work. This one needs an alternative search title.',
-    work_ambiguous: 'Several works share the exact title and none stands out.',
+    synced: 'A synced lyric is resolved and waiting to be written to disk.',
+    plain: 'A plain lyric is resolved and waiting to be written to disk.',
+    instrumental: 'LRCLIB marks this track as instrumental, so there is no lyric to write.',
+    instrumental_confirmed: 'You confirmed this track as instrumental, so there is no lyric to write.',
+    not_found: 'LRCLIB returned no result. It is queued for the next retry, which exists because their coverage keeps growing.',
     review: 'The queries were built from a wrong tag. This is our own data being incorrect, not a gap in coverage.',
-    no_lyrics_work: 'The work was found, but no recording of it has lyrics on LRCLIB.',
     possible_instrumental: 'The entry has no lyrics and no instrumental flag, so it needs a human to say which it is.',
     medley: 'No source has this as a single piece.',
 };
+const NOT_SEARCHED = 'Nothing has been searched for this file yet.';
 export function TrackInspector({ trackId, fileId, onClose, onChanged, }: {
     trackId?: number;
     fileId?: number;
@@ -130,96 +132,90 @@ export function TrackInspector({ trackId, fileId, onClose, onChanged, }: {
     const [comparando, setComparando] = useState(false);
     const [eligiendo, setEligiendo] = useState(false);
     const encima = comparando || eligiendo;
-    const sinEscape = useCallback(() => { }, []);
-    useEscape(encima ? sinEscape : onClose);
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
     const detail = data.data;
     const fileKey = fileId ?? (typeof detail?.file.id === 'number' ? detail.file.id : null);
     const comparable = fileKey !== null && detail?.lyric.acceptedInvalid === true;
     return (<>
       
-      <div className="veil" onClick={onClose} style={encima ? { display: 'none' } : undefined}>
-        <div ref={caja} tabIndex={-1} className="modal inspector" role="dialog" aria-modal="true" aria-labelledby="inspector-title" onClick={(event) => event.stopPropagation()}>
-          <div className="inspector-head">
-            <div className="inspector-title">
-              
-              {detail?.track.n != null && (<span className="inspector-n mono">{detail.track.n}</span>)}
-              <strong id="inspector-title">{detail?.track.title ?? 'Loading…'}</strong>
-              <StatusChip status={detail?.track.state ?? null}/>
-            </div>
-            <div className="inspector-crumb mono">{detail ? crumb(detail) : ''}</div>
-            <div className="inspector-head-right">
-              <button className="inspector-x" onClick={onClose} aria-label="Close">
-                ✕
-              </button>
-            </div>
-          </div>
-
-          {detail && (<div className="inspector-body">
-              <div className="inspector-left">
-                <Section title="AUDIO FILE" rows={fileRows(detail, moment)}/>
-                <Section title="DURATION" rows={durationRows(detail)}/>
-                
-                <div className="inspector-section">
-                  <div className="inspector-section-head mono">TAGS ON FILE</div>
-                  <p className="inspector-pointer mono">
-                    Every tag the file carries is in <strong>ALL TAGS</strong>, on the right.
-                  </p>
-                </div>
-                <LidarrSection detail={detail} moment={moment}/>
-                <Section title="LYRIC RECORD" rows={lyricRows(detail, moment)}/>
-              </div>
-
-              <div className="inspector-right">
-                <div className="inspector-tabs">
-                  {(['parsed', 'raw', 'validation', 'tags'] as Tab[]).map((name) => (<button key={name} className={`inspector-tab mono${tab === name ? ' is-active' : ''}`} onClick={() => setTab(name)}>
-                      {name === 'raw' ? 'RAW .LRC' : name === 'tags' ? 'ALL TAGS' : name.toUpperCase()}
-                    </button>))}
-                  <span className="inspector-summary mono">{summary(detail)}</span>
-                </div>
-
-                <div className="inspector-pane">
-                  
-                  {tab === 'tags' ? (<AllTags fileKey={fileKey}/>) : !detail.lyric.present ? (<NoLyric detail={detail} moment={moment}/>) : tab === 'validation' ? (<Validation detail={detail}/>) : tab === 'raw' ? (<Raw detail={detail}/>) : (<Parsed detail={detail}/>)}
-                </div>
-              </div>
-            </div>)}
-
-          
-          <div className="inspector-foot">
+      <Modal onClose={onClose} hidden={encima} className="modal inspector" labelledBy="inspector-title">
+        <div className="inspector-head">
+          <div className="inspector-title">
             
-            {detail?.uncataloged && (<span className="inspector-reason mono">
-                {reasonText(detail.uncataloged)}
-              </span>)}
-            <div className="inspector-actions">
-              {fileKey !== null && detail?.canSearch === true && (<BuscarOtraVez fileId={fileKey} onDone={() => {
-                data.reload();
-                onChanged?.();
-            }}/>)}
-              {fileKey !== null && detail?.canSearch === true && conAlias(detail) && (<AlsoKnownAs artist={detail.tags.artist as string} onDone={() => {
-                data.reload();
-                onChanged?.();
-            }}/>)}
-              {detail?.canChoose === true && detail.lyricsId != null && (<button className="btn" onClick={() => setEligiendo(true)}>
-                  Choose another…
-                </button>)}
-              {comparable && (<button className="btn" onClick={() => setComparando(true)}>
-                  Compare…
-                </button>)}
-              <button className="btn" onClick={onClose}>
-                Close
-              </button>
-            </div>
+            {detail?.track.n != null && (<span className="inspector-n mono">{detail.track.n}</span>)}
+            <strong id="inspector-title">{detail?.track.title ?? 'Loading…'}</strong>
+            <StatusChip status={detail?.track.state ?? null}/>
+          </div>
+          <div className="inspector-crumb mono">{detail ? crumb(detail) : ''}</div>
+          <div className="inspector-head-right">
+            <button className="inspector-x" onClick={onClose} aria-label="Close">
+              ✕
+            </button>
           </div>
         </div>
-      </div>
+
+        {detail && (<div className="inspector-body">
+            <div className="inspector-left">
+              <Section title="AUDIO FILE" rows={fileRows(detail, moment)}/>
+              <Section title="DURATION" rows={durationRows(detail)}/>
+              
+              <div className="inspector-section">
+                <div className="inspector-section-head mono">TAGS ON FILE</div>
+                <p className="inspector-pointer mono">
+                  Every tag the file carries is in <strong>ALL TAGS</strong>, on the right.
+                </p>
+              </div>
+              <LidarrSection detail={detail} moment={moment}/>
+              <Section title="LYRIC RECORD" rows={lyricRows(detail, moment)}/>
+            </div>
+
+            <div className="inspector-right">
+              <div className="inspector-tabs">
+                {(['parsed', 'raw', 'validation', 'tags'] as Tab[]).map((name) => (<button key={name} className={`inspector-tab mono${tab === name ? ' is-active' : ''}`} onClick={() => setTab(name)}>
+                    {name === 'raw' ? 'RAW .LRC' : name === 'tags' ? 'ALL TAGS' : name.toUpperCase()}
+                  </button>))}
+                <span className="inspector-summary mono">{summary(detail)}</span>
+              </div>
+
+              <div className="inspector-pane">
+                
+                {tab === 'tags' ? (<AllTags fileKey={fileKey}/>) : !detail.lyric.present ? (<NoLyric detail={detail} moment={moment}/>) : tab === 'validation' ? (<Validation detail={detail}/>) : tab === 'raw' ? (<Raw detail={detail}/>) : (<Parsed detail={detail}/>)}
+              </div>
+            </div>
+          </div>)}
+
+        
+        <div className="inspector-foot">
+          
+          {detail?.uncataloged && (<span className="inspector-reason mono">
+              {reasonText(detail.uncataloged)}
+            </span>)}
+          <div className="inspector-actions">
+            {fileKey !== null && detail?.canSearch === true && (<BuscarOtraVez fileId={fileKey} onDone={() => {
+                data.reload();
+                onChanged?.();
+            }}/>)}
+            {fileKey !== null && detail?.canSearch === true && conAlias(detail) && (<AlsoKnownAs artist={detail.tags.artist as string} onDone={() => {
+                data.reload();
+                onChanged?.();
+            }}/>)}
+            {detail?.canChoose === true && detail.lyricsId != null && (<button className="btn" onClick={() => setEligiendo(true)}>
+                Choose another…
+              </button>)}
+            {comparable && (<button className="btn" onClick={() => setComparando(true)}>
+                Compare…
+              </button>)}
+            <button className="btn" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+      </Modal>
       {comparando && fileKey !== null && (<LrcCompare fileId={fileKey} onClose={() => setComparando(false)} onDecided={() => {
                 setComparando(false);
                 data.reload();
                 onChanged?.();
             }}/>)}
-      {eligiendo && detail?.lyricsId != null && (<ChooseAnother lyricsId={detail.lyricsId} scope="lyrics" onClose={() => setEligiendo(false)} onChosen={() => {
+      {eligiendo && detail?.lyricsId != null && (<ChooseAnother lyricsId={detail.lyricsId} scope="lyrics" fileId={fileKey} onClose={() => setEligiendo(false)} onChosen={() => {
                 setEligiendo(false);
                 data.reload();
                 onChanged?.();
@@ -336,7 +332,7 @@ function NoLyric({ detail, moment }: {
     return (<div className="no-lyric">
       <div className="no-lyric-mark">∅</div>
       <h3>No .lrc on disk</h3>
-      <p>{enTabla(NO_LYRIC, state) ?? 'Nothing has been searched for this file yet.'}</p>
+      <p>{state ? (enTabla(NO_LYRIC, state) ?? '') : NOT_SEARCHED}</p>
       <div className="no-lyric-facts mono">
         <span>queries so far: {detail.lyric.attempts ?? 0}</span>
         <span>last attempt: {detail.lyric.lastAttempt ? moment(detail.lyric.lastAttempt) : 'never'}</span>
@@ -349,6 +345,8 @@ function Trace({ detail }: {
     detail: Inspection;
 }) {
     const attempts = detail.attempts ?? [];
+    if (!attempts.length && !detail.lyric.state)
+        return null;
     if (!attempts.length) {
         return (<>
         

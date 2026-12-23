@@ -2,7 +2,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -118,15 +118,6 @@ def build_schedule() -> list[ScheduledTask]:
             summary="Brings Lidarr's catalogue into Lydarr: artists, albums, tracks and the path of every file Lidarr has.",
         ),
         ScheduledTask(
-            name=p7.TASK_BACKUP,
-            process="P7",
-            run=p7.backup_database,
-            cron=settings.backup_cron,
-            setting_key="backup_cron",
-            description="Database backup",
-            summary="Copies the database to the backups folder and removes the ones past retention.",
-        ),
-        ScheduledTask(
             name=p2_escaneo.TASK_NAME,
             needs=primera_partida.NEEDS_MUSIC,
             process="P2",
@@ -225,6 +216,15 @@ def build_schedule() -> list[ScheduledTask]:
             setting_key="lyrics_retry_cron",
             description="Find lyrics",
             summary="Looks up the lyrics that are still missing and writes what it finds.",
+        ),
+        ScheduledTask(
+            name=p7.TASK_BACKUP,
+            process="P7",
+            run=p7.backup_database,
+            cron=settings.backup_cron,
+            setting_key="backup_cron",
+            description="Database backup",
+            summary="Copies the database to the backups folder and removes the ones past retention.",
         ),
         ScheduledTask(
             name=p7.TASK_UPDATE_CHECK,
@@ -396,6 +396,18 @@ class Scheduler:
             if (vez := getattr(job, "next_run_time", None)) is not None
         ]
         return min(veces, default=None)
+
+    def next_run_from(self, name: str, earliest: datetime | None) -> datetime | None:
+        proxima = self.next_run_at(name)
+        if proxima is None or earliest is None:
+            return proxima
+        desde = earliest.replace(tzinfo=UTC)
+        if proxima >= desde:
+            return proxima
+        job = self._scheduler.get_job(name)
+        if job is None:
+            return None
+        return job.trigger.get_next_fire_time(None, desde.astimezone(proxima.tzinfo))
 
 
 def _report_environment_limit(fuera: list[str], *, programadas: int) -> None:

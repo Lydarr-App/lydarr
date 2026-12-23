@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import os
+import stat
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,7 +16,7 @@ from app.core.settings_store import (
 )
 from app.db.base import utcnow
 from app.db.enums import ActionType, EntityType, FileStatus, MessageLevel, RunStatus
-from app.db.models import File, FileLyrics, Lyrics
+from app.db.models import File, FileLyrics, Lyrics, Message
 from app.db.session import session_scope
 from app.services import carpetas_vacias, formatos, higiene, lidarr_config, presencia
 from app.services.audio import (
@@ -43,7 +44,7 @@ from app.services.lrc import (
 )
 from app.services.mensajes import clear_message, raise_message
 from app.services.normalizacion import normalize_text
-from app.services.reciclaje import recycle_names
+from app.services.reciclaje import holds_marker, recycle_names
 from app.services.rutas import (
     PathValidationError,
     comparable_forms,
@@ -67,6 +68,7 @@ MESSAGE_SCAN_INCOMPLETE = "scan_incomplete"
 MESSAGE_MISSING_THRESHOLD = "missing_files_threshold_exceeded"
 MESSAGE_ROOTS_SKIPPED = "library_roots_skipped"
 MESSAGE_FORMATS_NOT_CATALOGUED = "audio_formats_not_catalogued"
+MESSAGE_FOREIGN_RECYCLE_BIN = "foreign_recycle_bin"
 _RUN_STATE_MESSAGES = (MESSAGE_ROOT_UNAVAILABLE, MESSAGE_SCAN_INCOMPLETE)
 _LIBRARY_FINDING_MESSAGES = (MESSAGE_MISSING_THRESHOLD,)
 
@@ -100,6 +102,7 @@ class ScanResult:
     roots_skipped: tuple[str, ...] = ()
     scopes: tuple[str, ...] = ()
     audio_sin_configurar: dict[str, int] = field(default_factory=dict)
+    foreign_bins: list[str] = field(default_factory=list)
     threshold_exceeded: bool = False
     roots_untrusted: tuple[str, ...] = ()
     skipped_detail: str | None = None
@@ -116,6 +119,7 @@ class _Walk:
     empty_folders: list[Path] = field(default_factory=list)
     foreign: list[Path] = field(default_factory=list)
     audio_sin_configurar: dict[str, int] = field(default_factory=dict)
+    foreign_bins: list[Path] = field(default_factory=list)
 
 
 async def scan_library(
@@ -257,6 +261,20 @@ def _como_lista(
     return list(vistas.values())
 
 
+def _identidad(carpeta: str | os.PathLike[str]) -> tuple[int, int] | None:
+    try:
+        datos = os.stat(carpeta)
+    except OSError:
+        return None
+    return (datos.st_dev, datos.st_ino)
+
+
+def _ya_recorrida(scope: Path, recorridas: set[tuple[int, int]]) -> bool:
+    return any(
+        (_identidad(carpeta) in recorridas for carpeta in (scope, *scope.parents))
+    )
+
+
 async def _scan_targeted(
     folders: list[str | os.PathLike[str]], *, accept_missing: bool
 ) -> ScanResult:
@@ -266,6 +284,7 @@ async def _scan_targeted(
     excluidas = _excluded_folders(settings)
     result = ScanResult(status=RunStatus.COMPLETE, full_scan=False)
     alcances: list[str] = []
+    recorridas: set[tuple[int, int]] = set()
     ultimo_fallo: ScanResult | None = None
     rechazadas: list[str] = []
     for carpeta in sorted(folders, key=lambda item: path_key(item).count("/")):
@@ -289,10 +308,13 @@ async def _scan_targeted(
             ultimo_fallo = failure
             continue
         assert scope is not None
-        if any((is_under(path_key(scope), path_key(hecho)) for hecho in alcances)):
+        if _ya_recorrida(scope, recorridas):
             log.debug("Targeted scope %s already walked within another one", scope)
             continue
         alcances.append(str(scope))
+        identidad = _identidad(scope)
+        if identidad is not None:
+            recorridas.add(identidad)
         await _scan_one(scope, result, accept_missing=accept_missing, full_scan=False)
     if not alcances and rechazadas and (ultimo_fallo is None):
         return ScanResult(
@@ -450,7 +472,18 @@ async def _scan_one(
         de_lidarr=frozenset(de_lidarr),
         papelera=papelera_de_lidarr,
     )
+    papeleras = await _bins_without_present_music(walk.foreign_bins)
+    sospechosas = [c for c in walk.foreign_bins if c not in papeleras]
+    walk.unreadable_folders += len(sospechosas)
+    for carpeta in sospechosas:
+        log.warning(
+            "%s holds a Lydarr recycle bin mark, but the library has music there: skipped without marking anything in it missing",
+            carpeta,
+        )
     result.unreadable_folders += walk.unreadable_folders
+    result.foreign_bins += [str(carpeta) for carpeta in papeleras]
+    for carpeta in papeleras:
+        log.info("Skipped a Lydarr recycle bin not in use here: %s", carpeta)
     for extension, cuantos in walk.audio_sin_configurar.items():
         result.audio_sin_configurar[extension] = (
             result.audio_sin_configurar.get(extension, 0) + cuantos
@@ -585,6 +618,9 @@ def _es_hueco_de_letra(stem: str, suffix: str, con_audio: set[str]) -> bool:
     return suffix != PLAIN_SUFFIX[1:] or stem.lower() in con_audio
 
 
+NOT_A_REGULAR_FILE = "Not a regular file: it is a pipe, a device or a socket with an audio name, and Lydarr does not open it."
+
+
 def _walk_tree(
     scope: Path,
     extensions: frozenset[str],
@@ -607,6 +643,10 @@ def _walk_tree(
         log.warning("Unreadable folder, skipped: %s", error)
 
     for dirpath, dirnames, filenames in os.walk(scope, onerror=on_error):
+        if holds_marker(filenames):
+            dirnames[:] = []
+            walk.foreign_bins.append(Path(dirpath))
+            continue
         habia = list(dirnames)
         dirnames[:] = [
             name
@@ -775,7 +815,9 @@ async def _read_one(
     try:
         stats = await asyncio.to_thread(path.stat)
     except OSError as error:
-        return _Outcome(path=path, error=f"No se pudo consultar el archivo: {error}")
+        return _Outcome(path=path, error=f"Could not look at the file: {error}")
+    if not stat.S_ISREG(stats.st_mode):
+        return _Outcome(path=path, error=NOT_A_REGULAR_FILE)
     previous = stored.get(path_key(path))
     already_read = previous is not None and previous.audio_hash is not None
     fallo_la_ultima_vez = (
@@ -1118,6 +1160,27 @@ async def _confirm_absences(stored: dict[str, _Stored], seen: set[str]) -> None:
     )
 
 
+async def _bins_without_present_music(carpetas: Sequence[Path]) -> list[Path]:
+    if not carpetas:
+        return []
+    limpias = []
+    async with session_scope() as session:
+        for carpeta in carpetas:
+            presente = await session.scalar(
+                select(File.id)
+                .where(
+                    File.status == FileStatus.PRESENT,
+                    File.path_lower.startswith(
+                        f"{path_key(carpeta)}/", autoescape=True
+                    ),
+                )
+                .limit(1)
+            )
+            if presente is None:
+                limpias.append(carpeta)
+    return limpias
+
+
 async def _mark_missing(
     stored: dict[str, _Stored],
     seen: set[str],
@@ -1184,6 +1247,17 @@ async def _mark_missing(
     return True
 
 
+_FOREIGN_BINS_LISTED = 20
+
+
+async def _foreign_bins_noted(session: AsyncSession) -> set[str]:
+    detalle = await session.scalar(
+        select(Message.detail).where(Message.key == MESSAGE_FOREIGN_RECYCLE_BIN)
+    )
+    carpetas = (detalle or {}).get("folders")
+    return {str(c) for c in carpetas} if isinstance(carpetas, list) else set()
+
+
 async def _finish(result: ScanResult, *, message_key: str | None) -> ScanResult:
     async with session_scope() as session:
         await record_action(
@@ -1245,6 +1319,22 @@ async def _finish(result: ScanResult, *, message_key: str | None) -> ScanResult:
             )
         elif result.full_scan:
             await clear_message(session, MESSAGE_ROOTS_SKIPPED)
+        entera = result.full_scan and result.is_complete
+        if result.foreign_bins:
+            carpetas = set(result.foreign_bins)
+            if not entera:
+                carpetas |= await _foreign_bins_noted(session)
+            await raise_message(
+                session,
+                MESSAGE_FOREIGN_RECYCLE_BIN,
+                level=MessageLevel.WARNING,
+                detail={
+                    "folders": sorted(carpetas)[:_FOREIGN_BINS_LISTED],
+                    "count": len(carpetas),
+                },
+            )
+        elif entera:
+            await clear_message(session, MESSAGE_FOREIGN_RECYCLE_BIN)
         faltan = formatos.merge_counts(
             await formatos.unwatched_formats(
                 session, get_app_settings().audio_extensions
@@ -1267,6 +1357,7 @@ async def _finish(result: ScanResult, *, message_key: str | None) -> ScanResult:
 
 
 __all__ = [
+    "MESSAGE_FOREIGN_RECYCLE_BIN",
     "MESSAGE_FORMATS_NOT_CATALOGUED",
     "MESSAGE_MISSING_THRESHOLD",
     "MESSAGE_ROOTS_SKIPPED",

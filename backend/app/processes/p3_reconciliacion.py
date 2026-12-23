@@ -5,17 +5,18 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from app.core.registro import get_logger, named
 from app.core.settings_store import get_app_settings
-from app.db.base import utcnow
+from app.db.base import in_values, utcnow
 from app.db.enums import (
     INSTRUMENTAL_STATUSES,
     ON_DISK,
     ActionType,
     CatalogStatus,
+    DiscardReason,
     EntityType,
     FileStatus,
     MessageLevel,
@@ -174,6 +175,7 @@ async def _reconcile(*, confirm_migration: bool) -> ReconcileResult:
         claims = _match_files_to_tracks(
             files, tracks, result, partial_catalogue=prerequisites.only_synced_artists
         )
+        await _release_handed_over_ids(session, files)
         sucesoras = await _successor_tracks(session, files)
         _detect_replacements(claims, files, result, sucesoras)
         _apply_track_states(tracks, files, result)
@@ -194,7 +196,7 @@ async def _reconcile(*, confirm_migration: bool) -> ReconcileResult:
             for (file_id,) in await session.execute(
                 select(FileLyrics.file_id).where(
                     FileLyrics.pending_write.is_(True),
-                    FileLyrics.file_id.in_((item.id for item in files)),
+                    in_values(FileLyrics.file_id, [item.id for item in files]),
                 )
             )
         ]
@@ -408,7 +410,7 @@ async def _uncatalog_absent_without_track(
     retired = set(
         await session.scalars(
             select(Track.id).where(
-                Track.id.in_([item.track_id for item in absent]),
+                in_values(Track.id, [item.track_id for item in absent]),
                 Track.in_catalog.is_(False),
             )
         )
@@ -530,7 +532,7 @@ async def _adopt_moved_files(
         explicados = set(
             await session.scalars(
                 select(Track.lidarr_file_path_lower).where(
-                    Track.lidarr_file_path_lower.in_(destinos)
+                    in_values(Track.lidarr_file_path_lower, destinos)
                 )
             )
         )
@@ -641,6 +643,20 @@ _MATCH_NAMES = {
     _BY_TRACKFILE_ID: "the file id Lidarr reports",
     _BY_PREVIOUS_MATCH: "a previous match",
 }
+
+
+async def _release_handed_over_ids(session: AsyncSession, files: list[File]) -> None:
+    entregados = [
+        (item, item.lidarr_trackfile_id)
+        for item in files
+        if item.lidarr_trackfile_id is not None
+        and inspect(item).attrs.lidarr_trackfile_id.history.has_changes()
+    ]
+    for item, _numero in entregados:
+        item.lidarr_trackfile_id = None
+    await session.flush()
+    for item, numero in entregados:
+        item.lidarr_trackfile_id = numero
 
 
 def _match_files_to_tracks(
@@ -825,7 +841,7 @@ async def _successor_tracks(session: AsyncSession, files: list[File]) -> dict[in
             ),
         )
         .where(
-            vieja.id.in_(pistas),
+            in_values(vieja.id, pistas),
             vieja.in_catalog.is_(False),
             vieja.recording_mbid.is_not(None),
         )
@@ -910,7 +926,11 @@ async def _apartar_sobrantes(alcance: list[str], result: ReconcileResult) -> Non
             continue
         async with session_scope() as session:
             hecho = await descartes.set_aside_unknown(
-                session, suelto.lrc, unattended=True, action=ActionType.LRC_RECYCLED
+                session,
+                suelto.lrc,
+                unattended=True,
+                action=ActionType.LRC_RECYCLED,
+                reason=DiscardReason.LOOSE,
             )
         if "refused" in hecho:
             if hecho["refused"] != "lidarr_manages_it":
@@ -928,7 +948,7 @@ async def queue_missing_lyrics(session: AsyncSession, files: list[File]) -> int:
         select(FileLyrics, Lyrics)
         .join(Lyrics, FileLyrics.lyrics_id == Lyrics.id)
         .where(
-            FileLyrics.file_id.in_(presentes),
+            in_values(FileLyrics.file_id, presentes),
             or_(Lyrics.source.is_not(None), Lyrics.status.in_(INSTRUMENTAL_STATUSES)),
         )
     )
@@ -963,7 +983,7 @@ async def requeue_missing_on_disk(file_ids: list[int]) -> int:
         files = list(
             await session.scalars(
                 select(File).where(
-                    File.id.in_(file_ids), File.status == FileStatus.PRESENT
+                    in_values(File.id, file_ids), File.status == FileStatus.PRESENT
                 )
             )
         )
@@ -971,7 +991,7 @@ async def requeue_missing_on_disk(file_ids: list[int]) -> int:
             link.file_id: link
             for link in await session.scalars(
                 select(FileLyrics).where(
-                    FileLyrics.file_id.in_([item.id for item in files])
+                    in_values(FileLyrics.file_id, [item.id for item in files])
                 )
             )
         }
@@ -1087,7 +1107,7 @@ async def _record_replacements(session: AsyncSession, result: ReconcileResult) -
         for track_id, title in await session.execute(
             select(Track.id, Album.title)
             .join(Album, Album.id == Track.album_id)
-            .where(Track.id.in_(ids))
+            .where(in_values(Track.id, ids))
         )
     }
     for item in result.replacements:

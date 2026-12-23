@@ -2,6 +2,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+from app.db.base import in_values
 from app.services.rutas import is_under
 
 __all__ = [
@@ -164,7 +165,9 @@ async def reported_groups(session: Any) -> list[ReportedGroup]:
     rows = list(
         await session.scalars(
             select(File)
-            .where(File.audio_hash.in_(repeated), File.status == FileStatus.PRESENT)
+            .where(
+                in_values(File.audio_hash, repeated), File.status == FileStatus.PRESENT
+            )
             .order_by(File.path)
         )
     )

@@ -5,7 +5,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Cookie, HTTPException, Request, Response, status
 from app.core.autenticacion import (
     COOKIE_NAME,
+    Session,
     constant_time_equals,
+    current_session,
     issue_session,
     read_session,
     session_expiry,
@@ -35,24 +37,25 @@ async def read_current_session(
             status.HTTP_400_BAD_REQUEST,
             f"{nombre} is not in Host names. Add it in Settings › General › Host names, or to AllowedHosts in config.xml.",
         )
-    username = (
-        read_session(session_cookie, settings.auth_secret) if session_cookie else None
-    )
-    if username == _LOCAL_USER and settings.auth_method == "always":
-        username = None
+    sesion = current_session(session_cookie, settings.auth_secret, settings.auth_method)
     sin_contrasena = settings.auth_method == "except_local" and is_local(request)
-    if username is None and sin_contrasena:
-        username = _LOCAL_USER
-        set_session_cookie(response, request, username, settings)
+    if sesion is None and sin_contrasena:
+        sesion = Session(username=_LOCAL_USER, network=True)
+        set_session_cookie(response, request, sesion, settings)
         log.debug("Session granted to %s without a password", _client(request))
-    elif username is not None and session_cookie is not None:
-        _renovar_si_queda_poco(response, request, username, session_cookie, settings)
+    elif sesion is not None and session_cookie is not None:
+        _renovar_si_queda_poco(response, request, sesion, session_cookie, settings)
+    username = sesion.username if sesion is not None else None
     return {
         "auth_method": settings.auth_method,
         "authenticated": username is not None,
         "username": username,
-        "local": username == _LOCAL_USER,
+        "local": sesion is not None and sesion.network,
+        "can_sign_out": sesion is not None
+        and (not sesion.network)
+        and (not sin_contrasena),
         "api_key": settings.api_key if username is not None else None,
+        "session_hours": settings.auth_session_hours,
         "sign_in_available": bool(
             settings.auth_username and settings.auth_password_hash
         ),
@@ -60,7 +63,7 @@ async def read_current_session(
 
 
 def _renovar_si_queda_poco(
-    response: Response, request: Request, username: str, token: str, settings: Any
+    response: Response, request: Request, sesion: Session, token: str, settings: Any
 ) -> None:
     vence = session_expiry(token, settings.auth_secret)
     if vence is None:
@@ -68,15 +71,18 @@ def _renovar_si_queda_poco(
     entera = settings.auth_session_hours * 3600
     if vence - int(time.time()) > entera // 2:
         return
-    set_session_cookie(response, request, username, settings)
+    set_session_cookie(response, request, sesion, settings)
     log.debug("Session renewed before it expired")
 
 
 def set_session_cookie(
-    response: Response, request: Request, username: str, settings: Any
+    response: Response, request: Request, sesion: Session, settings: Any
 ) -> None:
     token = issue_session(
-        username, settings.auth_secret, hours=settings.auth_session_hours
+        sesion.username,
+        settings.auth_secret,
+        hours=settings.auth_session_hours,
+        network=sesion.network,
     )
     response.set_cookie(
         COOKIE_NAME,
@@ -115,14 +121,29 @@ async def sign_in(
         log.warning("Failed sign-in from %s", _client(request))
         await asyncio.sleep(_FAILED_LOGIN_DELAY_S)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong username or password.")
-    set_session_cookie(response, request, username, settings)
+    set_session_cookie(
+        response, request, Session(username=username, network=False), settings
+    )
     log.info("Signed in as %s from %s", username, _client(request))
     return {"authenticated": True, "username": username, "api_key": settings.api_key}
 
 
 @router.delete("/session")
-async def sign_out(response: Response) -> dict[str, Any]:
-    response.delete_cookie(COOKIE_NAME)
+async def sign_out(
+    request: Request,
+    response: Response,
+    session_cookie: Annotated[str | None, Cookie(alias=COOKIE_NAME)] = None,
+) -> dict[str, Any]:
+    sesion = (
+        read_session(session_cookie, get_app_settings().auth_secret)
+        if session_cookie
+        else None
+    )
+    response.delete_cookie(
+        COOKIE_NAME, httponly=True, samesite="lax", secure=_llego_por_https(request)
+    )
+    if sesion is not None:
+        log.info("Signed out %s from %s", sesion.username, _client(request))
     return {"authenticated": False}
 
 

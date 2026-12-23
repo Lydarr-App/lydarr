@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode, useRef } from 'react';
 import { api } from '../api/client';
-import { FolderField, type BlockedFolder } from '../views/settings/FolderField';
-import { useEscape, useFocusTrap } from '../hooks/useVeil';
+import { FolderField } from '../views/settings/FolderField';
+import { Modal } from './Modal';
 interface RootFolder {
     lidarrId: number;
     name: string;
@@ -94,14 +94,10 @@ function OwnFolders({ folders, lidarrRoots, recycleFolder, onEdit, onPending, }:
         onEdit?.(next);
         setAdding('');
     }
-    const bloqueadas: BlockedFolder[] = [
-        ...lidarrRoots.map((path) => ({ path, reason: 'Lidarr' })),
-        ...folders.map((folder) => ({ path: folder.path, reason: 'already yours' })),
-    ];
     return (<div className="card">
       <div className="card-head label">Your own folders</div>
       <div className="preview-body">
-        {folders.map((folder) => (<div className="preview-row" key={folder.path}>
+        {folders.map((folder) => (<div className="root-folder-row" key={folder.path}>
             <span className="preview-key mono">{folder.path}</span>
             <span className="preview-value mono" style={{
                 color: folder.mounted === null
@@ -129,7 +125,7 @@ function OwnFolders({ folders, lidarrRoots, recycleFolder, onEdit, onPending, }:
       </div>
       <div className="card-foot preview-foot">
         <div className="root-fix-row">
-          <FolderField value={adding} scope="system" blocked={bloqueadas} onChange={setAdding}/>
+          <FolderField value={adding} scope="own" exclude={lidarrRoots} added={rutas} onChange={setAdding}/>
           <button className="btn" disabled={!adding.trim()} onClick={() => save([...folders.map((item) => item.path), adding.trim()])}>
             Add
           </button>
@@ -149,37 +145,32 @@ function ConfirmRemove({ path, folders, recycleFolder, onCancel, onConfirm, }: {
     onCancel: () => void;
     onConfirm: () => void;
 }) {
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
-    useEscape(onCancel);
     const nombre = recycleFolder?.split('/').pop() ?? '';
     const quedan = folders.filter((item) => item !== path);
     const mueve = Boolean(recycleFolder) && folders[0] === path;
     const destino = quedan.length > 0 ? `${quedan[0]}/${nombre}` : 'inside your Lidarr library';
-    return (<div className="veil" onClick={onCancel}>
-      <div ref={caja} className="modal modal-narrow" role="dialog" aria-label="Remove this folder" onClick={(event) => event.stopPropagation()}>
-        <div className="modal-head">
-          <span className="label">Remove this folder</span>
-        </div>
-        <p className="modal-text">
-          Lydarr stops scanning <span className="mono">{path}</span>.{' '}
-          <strong>Nothing on disk is deleted.</strong>
-          {mueve && (<>
-              {' '}
-              The recycle folder moves to <span className="mono">{destino}</span>; what is
-              already in it stays where it is.
-            </>)}
-        </p>
-        <div className="modal-foot">
-          <button className="btn" onClick={onCancel}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" onClick={onConfirm}>
-            Remove
-          </button>
-        </div>
+    return (<Modal onClose={onCancel} className="modal modal-narrow" label="Remove this folder">
+      <div className="modal-head">
+        <span className="label">Remove this folder</span>
       </div>
-    </div>);
+      <p className="modal-text">
+        Lydarr stops scanning <span className="mono">{path}</span>.{' '}
+        <strong>Nothing on disk is deleted.</strong>
+        {mueve && (<>
+            {' '}
+            The recycle folder moves to <span className="mono">{destino}</span>; what is
+            already in it stays where it is.
+          </>)}
+      </p>
+      <div className="modal-foot">
+        <button className="btn" onClick={onCancel}>
+          Cancel
+        </button>
+        <button className="btn btn-primary" onClick={onConfirm}>
+          Remove
+        </button>
+      </div>
+    </Modal>);
 }
 function RootFolderRow({ root, destination, onDestination, }: {
     root: RootFolder;
@@ -194,7 +185,7 @@ function RootFolderRow({ root, destination, onDestination, }: {
     const [cambiando, setChanging] = useState(false);
     const changing = cambiando || destination !== undefined;
     return (<>
-      <div className="preview-row">
+      <div className="root-folder-row">
         <span className="preview-key mono">{root.lidarrPath}</span>
         <span className="preview-value mono" style={{ color: colour }}>
           {root.localPath ?? 'not found from here'}

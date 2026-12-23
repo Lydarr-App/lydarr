@@ -1,8 +1,8 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import { ErrorPanel } from '../../components/ErrorPanel';
 import { errorText } from '../../hooks/useAction';
-import { useEscape, useFocusTrap } from '../../hooks/useVeil';
+import { Modal } from '../../components/Modal';
 interface Listing {
     root: string;
     path: string;
@@ -13,26 +13,27 @@ interface Listing {
         path: string;
     }[];
 }
-export interface BlockedFolder {
-    path: string;
-    reason: string;
-}
-function bloqueo(path: string, blocked: BlockedFolder[] | undefined): BlockedFolder | null {
-    const clave = (ruta: string) => ruta.replace(/\/+$/, '').toLowerCase();
+const clave = (ruta: string) => ruta.replace(/\/+$/, '').toLowerCase();
+function cruza(path: string, otras: string[] | undefined): boolean {
     const actual = clave(path);
-    return (blocked?.find((item) => {
-        const otra = clave(item.path);
+    return (otras ?? []).some((ruta) => {
+        const otra = clave(ruta);
         return actual === otra || actual.startsWith(`${otra}/`) || otra.startsWith(`${actual}/`);
-    }) ?? null);
+    });
 }
+function esUna(path: string, otras: string[] | undefined): boolean {
+    return (otras ?? []).some((ruta) => clave(ruta) === clave(path));
+}
+type Scope = 'library' | 'system' | 'own';
 interface Props {
     value: string;
-    blocked?: BlockedFolder[];
+    exclude?: string[];
+    added?: string[];
     relative?: boolean;
-    scope?: 'library' | 'system';
+    scope?: Scope;
     onChange: (value: string) => void;
 }
-export function FolderField({ value, relative, scope, blocked, onChange }: Props) {
+export function FolderField({ value, relative, scope, exclude, added, onChange }: Props) {
     const [open, setOpen] = useState(false);
     return (<>
       <div className="folder-field">
@@ -43,21 +44,20 @@ export function FolderField({ value, relative, scope, blocked, onChange }: Props
           Browse
         </button>
       </div>
-      {open && (<FolderPicker relative={relative} scope={scope} blocked={blocked} onClose={() => setOpen(false)} onPick={(picked) => {
+      {open && (<FolderPicker relative={relative} scope={scope} exclude={exclude} added={added} onClose={() => setOpen(false)} onPick={(picked) => {
                 onChange(picked);
                 setOpen(false);
             }}/>)}
     </>);
 }
-function FolderPicker({ relative, scope, blocked, onPick, onClose, }: {
+function FolderPicker({ relative, scope, exclude, added, onPick, onClose, }: {
     relative?: boolean;
-    scope?: 'library' | 'system';
-    blocked?: BlockedFolder[];
+    scope?: Scope;
+    exclude?: string[];
+    added?: string[];
     onPick: (value: string) => void;
     onClose: () => void;
 }) {
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
     const [path, setPath] = useState<string | null>(null);
     const [listing, setListing] = useState<Listing | null>(null);
     const [failure, setFailure] = useState<string | null>(null);
@@ -77,7 +77,6 @@ function FolderPicker({ relative, scope, blocked, onPick, onClose, }: {
             current = false;
         };
     }, [path, scope]);
-    useEscape(onClose);
     async function create() {
         if (!creating.trim() || !listing)
             return;
@@ -100,69 +99,76 @@ function FolderPicker({ relative, scope, blocked, onPick, onClose, }: {
             setBusy(false);
         }
     }
+    const propias = scope === 'own';
+    const items = (listing?.items ?? []).filter((item) => !cruza(item.path, exclude) && (esUna(item.path, added) || !cruza(item.path, added)));
     function pick() {
         if (!listing)
             return;
         onPick(relative ? relativeTo(listing.root, listing.path) : listing.path);
     }
-    return (<div className="veil" onClick={onClose}>
-      <div ref={caja} className="modal" onClick={(event) => event.stopPropagation()}>
-        <div className="modal-head">
-          <span className="label">Choose a folder</span>
-          
-          <span className="modal-note mono">
-            {scope === 'system'
-            ? 'mounted volumes first, then the whole filesystem'
-            : 'only what lives under the library root is listed'}
-          </span>
-        </div>
+    return (<Modal onClose={onClose} label="Choose a folder">
+      <div className="modal-head">
+        <span className="label">Choose a folder</span>
+        
+        <span className="modal-note mono">
+          {scope === 'own'
+            ? 'mounted volumes that Lidarr does not use'
+            : scope === 'system'
+                ? 'mounted volumes first, then the whole filesystem'
+                : 'only what lives under the library root is listed'}
+        </span>
+      </div>
 
-        <div className="modal-path mono">{listing?.path ?? '…'}</div>
+      
+      {!propias && <div className="modal-path mono">{listing?.path ?? '…'}</div>}
 
-        <ErrorPanel error={failure}/>
+      <ErrorPanel error={failure}/>
 
-        <div className="modal-list">
-          {listing?.parent && (<button className="folder-row" onClick={() => setPath(listing.parent)}>
-              <span className="folder-glyph" aria-hidden="true">
-                ↰
-              </span>
-              <span className="mono">..</span>
-            </button>)}
-          {listing?.items.map((item) => (<button key={item.path} className="folder-row" onClick={() => setPath(item.path)}>
+      <div className="modal-list">
+        {listing?.parent && (<button className="folder-row" onClick={() => setPath(listing.parent)}>
+            <span className="folder-glyph" aria-hidden="true">
+              ↰
+            </span>
+            <span className="mono">..</span>
+          </button>)}
+        
+        {items.map((item) => {
+            const ya = esUna(item.path, added);
+            return (<button key={item.path} className="folder-row" disabled={ya} onClick={() => (propias ? onPick(item.path) : setPath(item.path))}>
               <span className="folder-glyph" aria-hidden="true">
                 ▸
               </span>
               <span className="mono">{item.name}</span>
-              {bloqueo(item.path, blocked) && (<span className="folder-blocked mono">{bloqueo(item.path, blocked)?.reason}</span>)}
-            </button>))}
-          {listing && listing.items.length === 0 && (<div className="placeholder mono">No subfolders here.</div>)}
-          {listing?.truncated && (<div className="placeholder mono">
-              Only the first folders are shown — this one has too many to list.
-            </div>)}
-        </div>
-
-        
-        {scope !== 'system' && (<div className="modal-create">
-            <input className="input" value={creating} onChange={(event) => setCreating(event.target.value)} placeholder="New folder name…" spellCheck={false}/>
-            <button className="btn" onClick={create} disabled={busy || !creating.trim()}>
-              Create
-            </button>
+              {ya && <span className="chip mono folder-added">already added</span>}
+            </button>);
+        })}
+        {listing && items.every((item) => esUna(item.path, added)) && (<div className="placeholder mono">
+            {propias
+                ? 'No more volumes to add. Mount one in the compose to use it here.'
+                : 'No subfolders here.'}
           </div>)}
-
-        <div className="modal-foot">
-          <button className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          
-          {listing && bloqueo(listing.path, blocked) && (<span className="modal-note mono">
-              {listing.path}: {bloqueo(listing.path, blocked)?.reason}
-            </span>)}
-          <button className="btn btn-primary" onClick={pick} disabled={!listing || bloqueo(listing.path, blocked) !== null}>
-            Use this folder
-          </button>
-        </div>
+        {listing?.truncated && (<div className="placeholder mono">
+            Only the first folders are shown — this one has too many to list.
+          </div>)}
       </div>
-    </div>);
+
+      
+      {!scope || scope === 'library' ? (<div className="modal-create">
+          <input className="input" value={creating} onChange={(event) => setCreating(event.target.value)} placeholder="New folder name…" spellCheck={false}/>
+          <button className="btn" onClick={create} disabled={busy || !creating.trim()}>
+            Create
+          </button>
+        </div>) : null}
+
+      <div className="modal-foot">
+        <button className="btn" onClick={onClose}>
+          Cancel
+        </button>
+        {!propias && (<button className="btn btn-primary" onClick={pick} disabled={!listing}>
+            Use this folder
+          </button>)}
+      </div>
+    </Modal>);
 }
 function relativeTo(root: string, path: string): string {
     const clean = root.replace(/\/$/, '');

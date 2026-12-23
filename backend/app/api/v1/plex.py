@@ -5,10 +5,13 @@ from pydantic import BaseModel
 from app.api.deps import Session
 from app.clients.plex import CIRCUIT_NAME, PlexClient, PlexError, PlexUnavailable
 from app.core.circuito import CircuitBreaker
+from app.core.red import loopback_hint, public_url
+from app.core.registro import get_logger
 from app.core.settings_store import get_app_settings, setting_problem
 from app.services import avisos_plex, credenciales
 
 router = APIRouter(tags=["plex"])
+log = get_logger("PlexClient")
 
 
 @router.get("/plex", summary="The Plex connection and what is waiting to be told")
@@ -23,7 +26,7 @@ async def plex_sections() -> dict[str, Any]:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Save the Plex address and token first."
         )
-    return await _secciones(PlexClient())
+    return await _secciones(PlexClient(), settings.plex_url)
 
 
 class PlexOnScreen(BaseModel):
@@ -56,16 +59,29 @@ async def plex_test(body: PlexOnScreen) -> dict[str, Any]:
     cliente = PlexClient(
         base_url=url, token=token, circuit=CircuitBreaker(f"{CIRCUIT_NAME}-test")
     )
-    return await _secciones(cliente)
+    try:
+        respuesta = await _secciones(cliente, url)
+    except HTTPException as error:
+        log.warning("Test: Plex at %s failed: %s", public_url(url), error.detail)
+        raise
+    log.info(
+        "Test: Plex %s answered at %s with %d librar(ies)",
+        respuesta["version"] or "(unknown version)",
+        public_url(url),
+        len(respuesta["items"]),
+    )
+    return respuesta
 
 
-async def _secciones(cliente: PlexClient) -> dict[str, Any]:
+async def _secciones(cliente: PlexClient, url: str) -> dict[str, Any]:
     try:
         async with cliente as plex:
             version = await plex.version()
             secciones = await plex.sections()
     except PlexUnavailable as error:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, str(error) + loopback_hint(url, "Plex")
+        ) from error
     except PlexError as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
     carpetas = [

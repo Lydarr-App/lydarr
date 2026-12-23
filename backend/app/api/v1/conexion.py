@@ -2,42 +2,60 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Any
 from fastapi import APIRouter, Body, HTTPException, status
-from pydantic import StrictBool
+from pydantic import BaseModel, Field, StrictBool, StrictInt, StrictStr, ValidationError
 from app.api.deps import Session
 from app.clients.lidarr import (
     LidarrAuthError,
     LidarrClient,
     LidarrError,
     LidarrNotFound,
+    LidarrServerError,
+    LidarrUnavailable,
 )
-from app.core.registro import get_logger, mask_secrets
+from app.core.red import loopback_hint, public_url
+from app.core.registro import acotado, get_logger, mask_secrets
 from app.core.settings_store import (
+    AppSettings,
     get_app_settings,
-    own_folders_resolved_problem,
-    own_folders_text_problem,
     save_app_settings,
     setting_problem,
 )
-from app.db.base import RowId
 from app.db.models import LidarrConfig
 from app.db.session import session_scope
 from app.services import credenciales, lidarr_config, presencia, revision_lidarr
 from app.services.reciclaje import recycle_roots
 from app.services.rutas import (
     PathValidationError,
-    is_under,
     lydarr_data_within,
     own_roots,
-    path_key,
+    pair_for,
     touches_lydarr_data,
     translate_from_lidarr,
     translation_pairs,
-    unusable_folder_reason,
     validate_within_root,
 )
 
 router = APIRouter(prefix="/lidarr", tags=["lidarr"])
 log = get_logger("LidarrClient")
+
+
+class RootMapping(BaseModel):
+    lidarr_id: StrictInt = Field(alias="lidarrId")
+    local_path: StrictStr = Field(alias="localPath")
+
+
+class FoldersBody(BaseModel):
+    mappings: list[RootMapping] = []
+    own_folders: list[StrictStr] | None = Field(default=None, alias="ownFolders")
+
+    def destinations(self) -> dict[int, str]:
+        destinos = {m.lidarr_id: m.local_path for m in self.mappings}
+        if len(destinos) != len(self.mappings):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "mappings names the same root folder twice.",
+            )
+        return destinos
 
 
 def _montada(ruta: str) -> bool | None:
@@ -78,11 +96,34 @@ async def test_connection(
         return _result(reachable=False, error="Enter the URL and the API key first.")
     pares = None
     if destinos:
-        pares, problema = await lidarr_config.on_screen_pairs(
+        comprobado = await lidarr_config.check_folders(
             await lidarr_config.root_folders(), destinos
         )
-        if problema is not None:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, problema.reason)
+        if comprobado.rejection is not None:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, comprobado.rejection.reason
+            )
+        pares = comprobado.pairs
+    resultado = await _probar(url, key, pares, settings)
+    _registrar_prueba(url, resultado)
+    return resultado
+
+
+def _registrar_prueba(url: str, resultado: dict[str, Any]) -> None:
+    direccion = public_url(url)
+    if resultado["error"] is None:
+        log.info(
+            "Test: Lidarr %s answered at %s",
+            resultado.get("version") or "(unknown version)",
+            direccion,
+        )
+    else:
+        log.warning("Test: Lidarr at %s failed: %s", direccion, resultado["error"])
+
+
+async def _probar(
+    url: str, key: str, pares: list[list[str]] | None, settings: AppSettings
+) -> dict[str, Any]:
     client: LidarrClient | None = None
     try:
         client = LidarrClient(base_url=url, api_key=key)
@@ -96,6 +137,10 @@ async def test_connection(
             reachable=False,
             error="Something answered at that address, but it is not a Lidarr API. Check the URL.",
         )
+    except LidarrServerError as error:
+        return _result(reachable=False, error=str(error))
+    except LidarrUnavailable as error:
+        return _result(reachable=False, error=str(error) + loopback_hint(url, "Lidarr"))
     except LidarrError as error:
         return _result(reachable=False, error=str(error))
     except Exception as error:
@@ -136,14 +181,7 @@ async def test_connection(
 
 
 def _mira_la_muestra(origen: str, pares: tuple[tuple[str, str], ...]) -> bool | None:
-    par = next(
-        (
-            (o, d)
-            for o, d in sorted(pares, key=lambda par: len(par[0]), reverse=True)
-            if is_under(path_key(origen), path_key(o))
-        ),
-        None,
-    )
+    par = pair_for(origen, pares)
     if par is None:
         return None
     destino = translate_from_lidarr(origen, pairs=(par,))
@@ -159,26 +197,13 @@ def _mira_la_muestra(origen: str, pares: tuple[tuple[str, str], ...]) -> bool | 
 def _destinos_de_pantalla(crudos: Any) -> dict[int, str]:
     if crudos is None:
         return {}
-    forma = HTTPException(
-        status.HTTP_422_UNPROCESSABLE_CONTENT,
-        "mappings must be a list of {lidarrId, localPath}, one per root folder.",
-    )
-    if not isinstance(crudos, list):
-        raise forma
-    destinos: dict[int, str] = {}
-    for item in crudos:
-        if not isinstance(item, dict):
-            raise forma
-        lidarr_id, destino = (item.get("lidarrId"), item.get("localPath"))
-        if (
-            not isinstance(lidarr_id, int)
-            or isinstance(lidarr_id, bool)
-            or (not isinstance(destino, str))
-            or (lidarr_id in destinos)
-        ):
-            raise forma
-        destinos[lidarr_id] = destino
-    return destinos
+    try:
+        return FoldersBody.model_validate({"mappings": crudos}).destinations()
+    except ValidationError as error:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "mappings must be a list of {lidarrId, localPath}, one per root folder.",
+        ) from error
 
 
 async def _unsaved_mirror(url: str, key: str) -> LidarrConfig | None:
@@ -309,13 +334,13 @@ async def list_root_folders() -> dict[str, Any]:
 
 
 @router.put(
-    "/root-folders/{lidarr_id}/mapping", summary="Say where Lydarr sees a root folder"
+    "/root-folders", summary="Say where Lydarr sees the root folders, and your own"
 )
-async def set_root_folder_mapping(
-    lidarr_id: RowId, local_path: Annotated[str, Body(embed=True, alias="localPath")]
-) -> dict[str, Any]:
+async def save_folders(body: FoldersBody) -> dict[str, Any]:
+    destinos = body.destinations()
     filas = await lidarr_config.root_folders()
-    problema = await lidarr_config.mapping_problem(filas, lidarr_id, local_path)
+    comprobado = await lidarr_config.check_folders(filas, destinos, body.own_folders)
+    problema = comprobado.rejection
     if problema is not None:
         codigo = {
             "unknown": status.HTTP_404_NOT_FOUND,
@@ -324,56 +349,33 @@ async def set_root_folder_mapping(
             "taken": status.HTTP_409_CONFLICT,
         }[problema.kind]
         raise HTTPException(codigo, problema.reason)
-    fila = next((item for item in filas if item.lidarr_id == lidarr_id))
-    destino = local_path.strip()
-    pares = lidarr_config.pairs_with(fila.source_path, destino)
+    cambios: dict[str, Any] = {}
+    if destinos:
+        cambios["path_mappings"] = comprobado.pairs
+    if comprobado.own_folders is not None:
+        cambios["own_root_folders"] = comprobado.own_folders
     async with session_scope() as session:
         try:
-            await save_app_settings(session, {"path_mappings": pares})
+            await save_app_settings(session, cambios)
         except ValueError as error:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
-    cambiadas = await lidarr_config.resolve_stored_roots()
-    log.info(
-        "Root folder %r is mounted at %r from Lydarr, set by the user (%d row(s) re-resolved)",
-        fila.source_path,
-        destino,
-        cambiadas,
-    )
-    return await list_root_folders()
-
-
-@router.put("/own-folders", summary="Declare your own music folders")
-async def set_own_folders(
-    folders: Annotated[list[str], Body(embed=True)],
-) -> dict[str, Any]:
-    limpias: list[str] = []
-    for cruda in folders:
-        ruta = (cruda or "").strip().rstrip("/")
-        if ruta and ruta not in limpias:
-            limpias.append(ruta)
-    cambio = {"own_root_folders": limpias}
-    problema = setting_problem("own_root_folders", limpias) or own_folders_text_problem(
-        cambio
-    )
-    if problema is not None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, problema)
-    problema = await asyncio.to_thread(own_folders_resolved_problem, cambio)
-    if problema is not None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, problema)
-    for ruta in limpias:
-        if (
-            await asyncio.to_thread(presencia.presence, ruta)
-            is not presencia.Presence.DIR
-        ):
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, unusable_folder_reason(ruta)
-            )
-    async with session_scope() as session:
-        try:
-            await save_app_settings(session, {"own_root_folders": limpias})
-        except ValueError as error:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
-    log.info("Own music folders set by the user: %s", limpias or "none")
+    if destinos:
+        cambiadas = await lidarr_config.resolve_stored_roots()
+        log.info(
+            "Root folders set by the user (%d row(s) re-resolved): %s",
+            cambiadas,
+            ", ".join(
+                (
+                    f"{fila.source_path!r} -> {fila.path!r}"
+                    for fila in comprobado.rows
+                    if fila.lidarr_id in destinos
+                )
+            ),
+        )
+    if comprobado.own_folders is not None:
+        log.info(
+            "Own music folders set by the user: %s", comprobado.own_folders or "none"
+        )
     return await list_root_folders()
 
 
@@ -413,15 +415,15 @@ def review_payload(revisiones: list[revision_lidarr.Check]) -> dict[str, Any]:
     }
 
 
-async def _apply(fix, session: Session) -> dict[str, Any]:
+async def _apply(fix, session: Session, what: str) -> dict[str, Any]:
     client = LidarrClient()
     try:
         await fix(client)
     except revision_lidarr.FixError as error:
+        _log_fix_failed(what, error)
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
-    except LidarrAuthError as error:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
     except LidarrError as error:
+        _log_fix_failed(what, error)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
     else:
         try:
@@ -435,26 +437,40 @@ async def _apply(fix, session: Session) -> dict[str, Any]:
     return await lidarr_review(session)
 
 
+def _log_fix_failed(what: str, error: Exception) -> None:
+    log.warning("Could not %s in Lidarr: %s", what, acotado(str(error)))
+
+
 @router.post(
     "/review/extra-file-extensions",
     summary="Remove lrc from Lidarr's extra file extensions",
 )
 async def fix_extra_file_extensions(session: Session) -> dict[str, Any]:
-    return await _apply(revision_lidarr.fix_extra_extensions, session)
+    return await _apply(
+        revision_lidarr.fix_extra_extensions,
+        session,
+        "remove lrc from the extra file extensions",
+    )
 
 
 @router.post(
     "/review/scrub-audio-tags", summary="Turn off Scrub Existing Tags in Lidarr"
 )
 async def fix_scrub_audio_tags(session: Session) -> dict[str, Any]:
-    return await _apply(revision_lidarr.fix_scrub_audio_tags, session)
+    return await _apply(
+        revision_lidarr.fix_scrub_audio_tags, session, "turn off Scrub Existing Tags"
+    )
 
 
 @router.post(
     "/review/delete-empty-folders", summary="Turn on Delete empty folders in Lidarr"
 )
 async def fix_delete_empty_folders(session: Session) -> dict[str, Any]:
-    return await _apply(revision_lidarr.fix_delete_empty_folders, session)
+    return await _apply(
+        revision_lidarr.fix_delete_empty_folders,
+        session,
+        "turn on Delete empty folders",
+    )
 
 
 @router.post(
@@ -469,7 +485,11 @@ async def fix_write_audio_tags(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "This rewrites the tags of every file Lidarr has and cannot be undone. Send confirm: true to go ahead. Nothing was changed.",
         )
-    return await _apply(revision_lidarr.fix_write_audio_tags, session)
+    return await _apply(
+        revision_lidarr.fix_write_audio_tags,
+        session,
+        "set Tag Audio Files with Metadata to sync",
+    )
 
 
 @router.post("/review/recycle-bin", summary="Set Lidarr's recycle bin")
@@ -480,4 +500,4 @@ async def fix_recycle_bin(
     async def aplicar(client: LidarrClient) -> None:
         await revision_lidarr.fix_recycle_bin(client, path)
 
-    return await _apply(aplicar, session)
+    return await _apply(aplicar, session, "set the recycle bin")

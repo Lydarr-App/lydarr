@@ -11,7 +11,7 @@ from app.services import presencia
 from app.services.formatos import is_known_audio
 from app.services.lrc import lrc_on_disk, txt_path_for
 from app.services.normalizacion import normalize_text
-from app.services.reciclaje import recycle_names
+from app.services.reciclaje import holds_marker, recycle_names
 
 log = get_logger("LyricSweep")
 
@@ -90,7 +90,10 @@ async def sweep(session: AsyncSession, raices: list[str]) -> list[LooseLyric]:
     saltar = _carpetas_a_saltar()
     encontrados: list[LooseLyric] = []
     for raiz in raices:
-        for directorio, subdirectorios, _files in os.walk(raiz):
+        for directorio, subdirectorios, archivos in os.walk(raiz):
+            if holds_marker(archivos):
+                subdirectorios[:] = []
+                continue
             subdirectorios[:] = [
                 sub for sub in subdirectorios if sub.lower() not in saltar
             ]

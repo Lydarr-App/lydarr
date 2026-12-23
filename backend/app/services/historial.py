@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.registro import mask_detail
+from app.db.base import in_values
 from app.db.enums import ActionType, EntityType
 from app.db.models import ActionLog, Album, Artist, File, Lyrics, Track
 
@@ -57,7 +58,7 @@ async def targets(session: AsyncSession, rows: Sequence[ActionLog]) -> dict[int,
             .outerjoin(Track, Track.id == File.track_id)
             .outerjoin(Album, Album.id == Track.album_id)
             .outerjoin(Artist, Artist.id == Album.artist_id)
-            .where(File.id.in_(ids[EntityType.FILE]))
+            .where(in_values(File.id, ids[EntityType.FILE]))
         ):
             nombres[EntityType.FILE, fid] = (
                 _par(artista, titulo) or _par(tag_a, tag_t) or PurePosixPath(path).name
@@ -66,12 +67,14 @@ async def targets(session: AsyncSession, rows: Sequence[ActionLog]) -> dict[int,
         for aid, titulo, artista in await session.execute(
             select(Album.id, Album.title, Artist.name)
             .join(Artist, Artist.id == Album.artist_id)
-            .where(Album.id.in_(ids[EntityType.ALBUM]))
+            .where(in_values(Album.id, ids[EntityType.ALBUM]))
         ):
             nombres[EntityType.ALBUM, aid] = _par(artista, titulo) or titulo
     if EntityType.ARTIST in ids:
         for aid, nombre in await session.execute(
-            select(Artist.id, Artist.name).where(Artist.id.in_(ids[EntityType.ARTIST]))
+            select(Artist.id, Artist.name).where(
+                in_values(Artist.id, ids[EntityType.ARTIST])
+            )
         ):
             nombres[EntityType.ARTIST, aid] = nombre
     if EntityType.TRACK in ids:
@@ -79,13 +82,13 @@ async def targets(session: AsyncSession, rows: Sequence[ActionLog]) -> dict[int,
             select(Track.id, Track.title, Artist.name)
             .join(Album, Album.id == Track.album_id)
             .join(Artist, Artist.id == Album.artist_id)
-            .where(Track.id.in_(ids[EntityType.TRACK]))
+            .where(in_values(Track.id, ids[EntityType.TRACK]))
         ):
             nombres[EntityType.TRACK, tid] = _par(artista, titulo) or titulo
     if EntityType.LYRICS in ids:
         for lid, artista, titulo in await session.execute(
             select(Lyrics.id, Lyrics.artist, Lyrics.title).where(
-                Lyrics.id.in_(ids[EntityType.LYRICS])
+                in_values(Lyrics.id, ids[EntityType.LYRICS])
             )
         ):
             nombres[EntityType.LYRICS, lid] = _par(artista, titulo) or titulo

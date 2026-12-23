@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useAction } from '../hooks/useAction';
 import { aliasSavedText, saveAlias, type AliasSaved } from './alias';
-export function AlsoKnownAs({ artist, onDone }: {
+export function AlsoKnownAs({ artist, onDone, }: {
     artist: string;
-    onDone: () => void;
+    onDone: (resultado: string) => void;
 }) {
     const [abierto, setAbierto] = useState(false);
     const [texto, setTexto] = useState('');
@@ -15,8 +15,9 @@ export function AlsoKnownAs({ artist, onDone }: {
             return;
         setAbierto(false);
         setTexto('');
-        setResultado(aliasSavedText(r));
-        onDone();
+        const dicho = aliasSavedText(r);
+        setResultado(dicho);
+        onDone(dicho);
     };
     if (!abierto) {
         return (<>

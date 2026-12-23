@@ -1,9 +1,10 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { api } from '../api/client';
+import { api, apiUrl } from '../api/client';
 import { useQuery } from '../api/hooks';
 import { useAction } from '../hooks/useAction';
-import { useEscape, useFocusTrap } from '../hooks/useVeil';
+import { Modal } from './Modal';
+import { countOf } from '../services/cifras';
 interface TagRow {
     key: string;
     value?: string;
@@ -24,7 +25,7 @@ export function Cover({ fileKey, big }: {
     useEffect(() => setRoto(false), [fileKey]);
     if (roto)
         return null;
-    return (<img className={big ? 'tag-cover is-big' : 'tag-cover'} src={`/api/v1/images/embedded/${fileKey}`} width={big ? 160 : 32} height={big ? 160 : 32} alt="" onError={() => setRoto(true)}/>);
+    return (<img className={big ? 'tag-cover is-big' : 'tag-cover'} src={apiUrl(`/api/v1/images/embedded/${fileKey}`)} width={big ? 160 : 32} height={big ? 160 : 32} alt="" onError={() => setRoto(true)}/>);
 }
 const TAG_GROUPS: {
     title: string;
@@ -129,7 +130,7 @@ export function AllTags({ fileKey }: {
         <span>Tag name</span>
         <span>Tag value</span>
         <span className="tag-count">
-          {total} tag{total === 1 ? '' : 's'} on file
+          {countOf(total, 'tag')} on file
           {truncated && ` · showing ${tags.length}`}
         </span>
       </div>
@@ -140,7 +141,7 @@ export function AllTags({ fileKey }: {
               <span className="inspector-key mono">{row.key}</span>
               <span className={`inspector-value mono${(row.value?.length ?? 0) > LARGO_LEGIBLE ? ' is-blob' : ''}`} title={(row.value?.length ?? 0) > LARGO_LEGIBLE ? row.value : undefined}>
                 {row.lyrics
-                    ? `embedded lyric, ${row.chars} characters — read it in RAW .LRC`
+                    ? `embedded lyric, ${row.chars} characters`
                     : (row.value?.length ?? 0) > LARGO_LEGIBLE
                         ? `${row.value?.length} characters`
                         : `${row.value || '—'}${row.cut ? ' …' : ''}`}
@@ -160,31 +161,26 @@ export function TagsModal({ fileKey, name, tags, editable, onDone, onClose, }: {
     onDone?: () => void;
     onClose: () => void;
 }) {
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
-    useEscape(onClose);
-    return createPortal(<div className="veil" onClick={onClose}>
-      <div ref={caja} className="modal mc-tags-modal" role="dialog" aria-modal="true" aria-label="all tags on file" onClick={(event) => event.stopPropagation()}>
-        <div className="modal-head">
-          <span className="mono">{name ?? 'TAGS ON FILE'}</span>
-          <button className="btn" onClick={onClose}>
-            Close
-          </button>
-        </div>
-        <div className="mc-tags-body">
+    return createPortal(<Modal onClose={onClose} className="modal mc-tags-modal" label="all tags on file">
+      <div className="modal-head">
+        <span className="mono">{name ?? 'TAGS ON FILE'}</span>
+        <button className="btn" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      <div className="mc-tags-body">
+        
+        <div className="mc-tags-aside">
+          <Cover fileKey={fileKey} big/>
           
-          <div className="mc-tags-aside">
-            <Cover fileKey={fileKey} big/>
-            
-            {editable && (<FixTags key={fileKey} fileKey={fileKey} tags={tags ?? {}} onDone={() => {
+          {editable && (<FixTags key={fileKey} fileKey={fileKey} tags={tags ?? {}} onDone={() => {
                 onDone?.();
                 onClose();
             }}/>)}
-          </div>
-          <AllTags fileKey={fileKey}/>
         </div>
+        <AllTags fileKey={fileKey}/>
       </div>
-    </div>, document.body);
+    </Modal>, document.body);
 }
 function FixTags({ fileKey, tags, onDone, }: {
     fileKey: number;

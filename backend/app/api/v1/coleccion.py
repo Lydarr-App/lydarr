@@ -10,14 +10,22 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.api.deps import BATCH_MAX, Pagination, Session, page_head, sort_column
+from app.api.deps import (
+    BATCH_MAX,
+    Pagination,
+    Session,
+    page_head,
+    presence_or_409,
+    sort_column,
+)
 from app.core.registro import get_logger
 from app.core.settings_store import get_app_settings
-from app.db.base import RowId, utcnow
+from app.db.base import RowId, in_values, utcnow
 from app.db.enums import (
     ON_DISK,
     ActionType,
     CatalogStatus,
+    DiscardReason,
     EntityType,
     FileStatus,
     coverage_bucket,
@@ -42,6 +50,7 @@ from app.services.orden import sorted_unknown_last
 from app.services.reciclaje import (
     RecycleError,
     discard_file,
+    is_marked,
     recycle_bin_name,
     recycle_enabled,
     recycle_root,
@@ -171,7 +180,9 @@ async def _collection_folders(session: AsyncSession) -> list[dict[str, Any]]:
                     (
                         hijo.name
                         for hijo in Path(propia).iterdir()
-                        if presencia.is_dir(hijo) and hijo.name.lower() != papelera
+                        if presencia.is_dir(hijo)
+                        and hijo.name.lower() != papelera
+                        and (not is_marked(hijo))
                     )
                 )
             except OSError:
@@ -348,14 +359,30 @@ def _renombrar(origen: Path, destino: Path) -> None:
         move_verified(origen, destino)
         return
     temporal = origen.with_name(f".{origen.name}.lydarr-renombrando")
+    ausente = presencia.Presence.ABSENT
+    if presencia.presence(temporal, follow_symlinks=False) is not ausente:
+        raise FileExistsError(f"{temporal} is already there")
     move_verified(origen, temporal)
     try:
         move_verified(temporal, destino)
     except MovedButUnverified:
         raise
     except (OSError, PathValidationError):
-        move_verified(temporal, origen)
+        try:
+            move_verified(temporal, origen)
+        except MovedButUnverified:
+            log.warning("The audio went back to %s, unconfirmed", origen)
+        except (OSError, PathValidationError):
+            log.error("The audio was left at %s: rename it by hand", temporal)
         raise
+
+
+def _lyric_name_taken(destino: Path, solo_mayusculas: bool) -> bool:
+    letras = [destino.with_suffix(sufijo) for sufijo in (".lrc", ".txt")]
+    if solo_mayusculas:
+        return any((_exact_name_exists(letra) for letra in letras))
+    usados = _taken_names(destino.parent)
+    return any((letra.name.lower() in usados for letra in letras))
 
 
 @router.post("/collection/rename", summary="Rename files, with their .lrc")
@@ -395,10 +422,15 @@ async def rename_in_collection(body: RenameRequest, session: Session) -> dict[st
             else destino.name.lower()
             in await asyncio.to_thread(_taken_names, destino.parent)
         )
-        if clave in reservados or ocupado:
+        if not ocupado:
+            ocupado = await asyncio.to_thread(
+                _lyric_name_taken, destino, solo_mayusculas
+            )
+        letras = {path_key(destino.with_suffix(sufijo)) for sufijo in (".lrc", ".txt")}
+        if clave in reservados or letras & reservados or ocupado:
             resultados.append({"id": file_id, "refused": True, "reason": "name_taken"})
             continue
-        reservados.add(clave)
+        reservados |= {clave, *letras}
         if body.dry_run:
             resultados.append({"id": file_id, "from": str(origen), "to": str(destino)})
             continue
@@ -531,7 +563,9 @@ async def _lidarr_lo_conoce(session: AsyncSession, item: File) -> bool:
     formas = await asyncio.to_thread(comparable_forms, item.path)
     return (
         await session.scalar(
-            select(Track.id).where(Track.lidarr_file_path_lower.in_(formas)).limit(1)
+            select(Track.id)
+            .where(in_values(Track.lidarr_file_path_lower, formas))
+            .limit(1)
         )
         is not None
     )
@@ -627,11 +661,19 @@ async def _set_aside(session: AsyncSession, item: File) -> dict[str, Any]:
             log.warning("The audio was set aside but its .lrc was not: %s", error)
     if destino is not None:
         await descartes.record(
-            session, origin=origen_str, destination=destino, file_id=item_id
+            session,
+            origin=origen_str,
+            destination=destino,
+            reason=DiscardReason.DELETED,
+            file_id=item_id,
         )
     if lrc_destino is not None:
         await descartes.record(
-            session, origin=str(compañero), destination=lrc_destino, file_id=item_id
+            session,
+            origin=str(compañero),
+            destination=lrc_destino,
+            reason=DiscardReason.DELETED,
+            file_id=item_id,
         )
     item.status = FileStatus.MISSING
     item.missing_scans = 0
@@ -712,7 +754,7 @@ async def _pagina_por_calidad(
         return []
     por_id = {
         fila.id: fila
-        for fila in await session.scalars(select(File).where(File.id.in_(ids)))
+        for fila in await session.scalars(select(File).where(in_values(File.id, ids)))
     }
     return [por_id[file_id] for file_id in ids if file_id in por_id]
 
@@ -720,7 +762,18 @@ async def _pagina_por_calidad(
 async def _pagina_por_motivo(
     session: Any, condicion: tuple[Any, ...], page: Any, *, desc: bool
 ) -> list[File]:
-    todas = list(await session.scalars(select(File).where(*condicion)))
+    todas = (
+        await session.execute(
+            select(
+                File.id,
+                File.path,
+                File.path_lower,
+                File.audio_hash,
+                File.tag_artist,
+                File.tag_title,
+            ).where(*condicion)
+        )
+    ).all()
     motivos = await uncataloged_reasons(session, todas)
     ordenadas = sorted_unknown_last(
         todas,
@@ -728,7 +781,14 @@ async def _pagina_por_motivo(
         desc=desc,
         tiebreak=lambda fila: fila.path_lower or "",
     )
-    return ordenadas[page.offset : page.offset + page.limit]
+    ids = [fila.id for fila in ordenadas[page.offset : page.offset + page.limit]]
+    archivos = {
+        archivo.id: archivo
+        for archivo in await session.scalars(
+            select(File).where(in_values(File.id, ids))
+        )
+    }
+    return [archivos[i] for i in ids if i in archivos]
 
 
 def _node_filter(node: str) -> tuple[Any, ...]:
@@ -824,7 +884,7 @@ async def collection_files(
         for file_id, lyrics_id, estado, lrc_path in await session.execute(
             select(FileLyrics.file_id, Lyrics.id, Lyrics.status, FileLyrics.lrc_path)
             .join(Lyrics, FileLyrics.lyrics_id == Lyrics.id)
-            .where(FileLyrics.file_id.in_([fila.id for fila in filas]))
+            .where(in_values(FileLyrics.file_id, [fila.id for fila in filas]))
         ):
             letras[file_id] = (lyrics_id, estado.value, lrc_path)
     return {
@@ -1001,7 +1061,7 @@ async def collection_stats(session: Session) -> dict[str, Any]:
             select(func.count()).select_from(File).where(*presentes)
         )
         or 0,
-        "bin_retention_days": get_app_settings().recycle_retention_days,
+        "bin_retention_days": descartes.bin_retention_days(),
         "bin_notice_days": get_app_settings().discarded_notice_days,
         "by_artist_folder": por_carpeta,
         "by_reason": por_motivo,
@@ -1050,11 +1110,9 @@ async def delete_collection_folder(
             status.HTTP_400_BAD_REQUEST,
             f"{limpio} is a link to another folder, and Lydarr does not delete through links. Remove the link outside Lydarr, or delete the real folder.",
         )
-    hay = await asyncio.to_thread(presencia.presence, destino)
-    if hay is presencia.Presence.UNKNOWN:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, f"{limpio} cannot be read right now."
-        )
+    hay = await asyncio.to_thread(
+        presence_or_409, destino, f"{limpio} cannot be read right now."
+    )
     if hay is not presencia.Presence.DIR:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND, f"{limpio} is not a folder of your collection."
@@ -1137,7 +1195,10 @@ async def delete_collection_folder(
         if path_key(suelto) in conocidas:
             continue
         hecho = await descartes.set_aside_unknown(
-            session, suelto, action=ActionType.FILE_RECYCLED
+            session,
+            suelto,
+            action=ActionType.FILE_RECYCLED,
+            reason=DiscardReason.DELETED,
         )
         if "refused" in hecho:
             rechazados.append({"path": str(suelto), "reason": hecho["refused"]})
@@ -1244,11 +1305,11 @@ async def rescan_collection(body: RescanRequest, session: Session) -> dict[str, 
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Your collection cannot be read right now."
             ) from error
-        hay = presencia.presence(Path(raiz) / nombre)
-        if hay is presencia.Presence.UNKNOWN:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT, "Your collection cannot be read right now."
-            )
+        hay = await asyncio.to_thread(
+            presence_or_409,
+            Path(raiz) / nombre,
+            "Your collection cannot be read right now.",
+        )
         if nombre not in hermanas or hay is not presencia.Presence.DIR:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, f"There is no folder called {nombre}."
@@ -1259,7 +1320,7 @@ async def rescan_collection(body: RescanRequest, session: Session) -> dict[str, 
     except TaskBusy as error:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "A library scan is running right now; try again when it finishes.",
+            "A scan is running right now; try again when it finishes.",
         ) from error
     return {
         "scanned": bool(result.scopes),

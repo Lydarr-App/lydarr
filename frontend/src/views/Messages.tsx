@@ -8,13 +8,13 @@ import { detailText, levelName, present, tone } from './mensajes';
 import { ErrorPanel } from '../components/ErrorPanel';
 import { useAction } from '../hooks/useAction';
 import { formatCount } from '../services/cifras';
-const REFRESH_MS = 20000;
+import { SONDEO_NORMAL_MS } from '../services/sondeo';
 export function Messages() {
     const moment = useMoment();
     const messages = useQuery<{
         items: SystemMessage[];
         unread: number;
-    }>('/api/v1/messages', undefined, REFRESH_MS);
+    }>('/api/v1/messages', undefined, SONDEO_NORMAL_MS);
     const { run: accion, failure } = useAction();
     async function markRead(path: string) {
         await accion(async () => {

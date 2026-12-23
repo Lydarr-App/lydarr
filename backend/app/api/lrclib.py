@@ -109,6 +109,9 @@ async def get_by_id(
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND)
 
 
+_MAX_SEARCH_WORDS = 64
+
+
 @router.get("/search")
 async def search(
     q: Annotated[str | None, Query()] = None,
@@ -123,7 +126,21 @@ async def search(
         query = select(Lyrics).where(
             Lyrics.synced_content.is_not(None) | Lyrics.plain_content.is_not(None)
         )
-        if needle:
+        if q and q.strip():
+            palabras = list(dict.fromkeys(q.split()))
+            if len(palabras) > _MAX_SEARCH_WORDS:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    f"Too many words in q: at most {_MAX_SEARCH_WORDS}.",
+                )
+            for palabra in palabras:
+                norma = normalize_text(palabra)
+                query = query.where(
+                    Lyrics.title_norm.contains(norma, autoescape=True)
+                    | Lyrics.artist_norm.contains(norma, autoescape=True)
+                    | Lyrics.album.contains(palabra, autoescape=True)
+                )
+        elif needle:
             query = query.where(
                 Lyrics.title_norm.contains(normalize_title(needle), autoescape=True)
             )

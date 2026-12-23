@@ -5,9 +5,11 @@ import { useQuery } from '../api/hooks';
 import { ErrorPanel } from '../components/ErrorPanel';
 import { RestartAction } from '../components/RestartAction';
 import { useAction } from '../hooks/useAction';
+import { TASK_CHECK_FOR_UPDATE } from '../hooks/useRunningTasks';
 import type { RestartState } from '../services/reinicio';
 import { enTabla } from '../services/tabla';
 import { BrandHead } from '../components/BrandHead';
+import { WhatsNewButton } from '../components/WhatsNew';
 import { Placeholder } from '../components/Placeholder';
 import { useMoment } from '../hooks/useMoment';
 import { href } from '../router';
@@ -88,10 +90,11 @@ export function About() {
         </BrandHead>
         
         <div className="about-actions">
-          <RestartAction state={{ ...data.restart, started_at: data.started_at }}/>
+          <RestartAction state={data.restart}/>
           <a className="btn" href={href('setup', 1)}>
             Run the setup again
           </a>
+          <WhatsNewButton />
         </div>
       </div>
 
@@ -213,7 +216,7 @@ function CheckNow({ onChecked }: {
       <button className="btn btn-inline" disabled={comprobar.busy} onClick={async () => {
             setRespuesta(null);
             const hecho = await comprobar.run(async () => {
-                const r = (await api.post('/api/v1/tasks/check_for_update/run')) as {
+                const r = (await api.post(`/api/v1/tasks/${TASK_CHECK_FOR_UPDATE}/run`)) as {
                     message?: string | null;
                 } | null;
                 setRespuesta(r?.message ?? null);

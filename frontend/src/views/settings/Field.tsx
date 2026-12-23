@@ -6,6 +6,7 @@ import { useAction } from '../../hooks/useAction';
 import { TimezoneContext } from '../../hooks/useMoment';
 import type { Row } from './definicion';
 import { FolderField } from './FolderField';
+import { KeptNames } from './KeptNames';
 import { href } from '../../router';
 import { ScheduleField } from '../../components/ScheduleField';
 import { Toggle } from '../../components/Toggle';
@@ -27,6 +28,15 @@ const AVISOS: Record<NonNullable<Row['warn']>, (value: unknown, values: Record<s
         return url && String(values?.[url] ?? '').trim() && !String(value ?? '')
             ? 'Required. A saved key only goes to the address it was saved with, so a new address needs it typed again.'
             : null;
+    },
+    'unreadable-extensions': (_value, values) => {
+        const fuera = Array.isArray(values?.audio_extensions_ignored)
+            ? values.audio_extensions_ignored.map(String)
+            : [];
+        if (!fuera.length)
+            return null;
+        const una = fuera.length === 1;
+        return `Saved ${una ? 'extension' : 'extensions'} ${fuera.join(', ')} cannot be read and ${una ? 'is' : 'are'} ignored. Save to drop ${una ? 'it' : 'them'} and clear the notice.`;
     },
 };
 interface Props {
@@ -85,6 +95,8 @@ function Control({ row, value, onChange, onReload, values }: Props) {
             return <RecycleSwitch value={value} onSaved={onReload}/>;
         case 'artist-aliases':
             return <ArtistAliases />;
+        case 'kept-names':
+            return <KeptNames value={value} onChange={(nombres) => onChange(key, nombres)}/>;
         case 'locked':
             return (<div className="toggle-row">
           <Toggle on disabled title={control.note}/>

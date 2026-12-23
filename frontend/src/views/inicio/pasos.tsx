@@ -7,7 +7,7 @@ import { ConnectPage, type Sections } from '../settings/ConnectPage';
 import { settingRow } from '../settings/definicion';
 import { Field } from '../settings/Field';
 import { CAMPOS_SEGURIDAD, hostToAdd, withHost, type Ajustes } from './reglas';
-import { formatCount } from '../../services/cifras';
+import { countOf } from '../../services/cifras';
 type Cambio = (key: string, value: unknown) => void;
 export interface PruebaLidarr {
     authenticated: boolean;
@@ -31,7 +31,7 @@ export function PasoLidarr({ ajustes, onChange, prueba, guardada, }: {
         <div className="card-foot preview-foot setup-foot-row">
           {fallo !== null ? (<span className="mono setup-err">{fallo || 'Lidarr did not answer.'}</span>) : resultado?.authenticated ? (<span className="mono setup-ok">
               {['Lidarr', resultado.version].filter(Boolean).join(' ')}
-              {resultado.artists !== null && ` · ${formatCount(resultado.artists)} artists`}
+              {resultado.artists !== null && ` · ${countOf(resultado.artists, 'artist')}`}
               {guardada ? ' · saved' : ' · saved when you go on'}
             </span>) : (<span className="modal-note">
               Test checks that Lidarr answers, without saving. Next saves and goes on.

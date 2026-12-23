@@ -10,7 +10,7 @@ import { useRelativeMoment } from '../../hooks/useMoment';
 import { useReloadWhenDone } from '../../hooks/useReloadWhenDone';
 import { COVERAGE_LOCKS } from '../../hooks/useRunningTasks';
 import { humanSize } from '../../services/tamano';
-import { formatCount } from '../../services/cifras';
+import { countOf, formatCount } from '../../services/cifras';
 const f = (n: number) => formatCount(n);
 const pct = (n: number, d: number) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
 export interface LibraryTotals {
@@ -69,6 +69,7 @@ interface LibraryStats {
             month: string;
             files: number;
             with_lyrics: number;
+            instrumental: number;
         }[];
     };
     since_previous: {
@@ -270,7 +271,7 @@ function DesdeLaFotoAnterior({ data }: {
                 : note,
         };
     };
-    return (<PanelDeltas note={`against ${data.against} · last seven snapshots`} cards={[
+    return (<PanelDeltas note={`against ${data.against} · last ${data.cards.artists.series.length} snapshots`} cards={[
             tarjeta('artists', 'Artists', 'var(--ac)', 'In the Lidarr catalogue.'),
             tarjeta('albums', 'Albums', 'var(--ac)', 'With at least one track in the Lidarr catalogue.'),
             tarjeta('tracks_on_disk', 'Tracks on disk', 'var(--ac)', 'Tracks Lidarr catalogues that have their file.'),
@@ -298,7 +299,7 @@ function PorGenero({ data, fuente, }: {
                 label: g.genre,
                 n: g.artists,
                 bg: 'var(--cov-lidarr)',
-                title: `${f(g.artists)} artists · ${f(g.tracks_on_disk)} tracks on disk · ${fuente}`,
+                title: `${countOf(g.artists, 'artist')} · ${countOf(g.tracks_on_disk, 'track')} on disk · ${fuente}`,
             })),
             ...(resto ? [{ label: 'Other', n: resto, bg: 'var(--cov-lidarr)' }] : []),
             ...(data?.artists_without_genre
@@ -306,7 +307,7 @@ function PorGenero({ data, fuente, }: {
                 : []),
         ]}/>
         <div className="pan-foot" style={{ marginTop: 0 }}>
-          {f(artistas)} artists. One genre each, the first MusicBrainz gives.
+          {countOf(artistas, 'artist')}. One genre each, the first MusicBrainz gives.
         </div>
       </div>
     </section>);
@@ -372,7 +373,7 @@ function AlbumesYArtistas({ completeness, followed, fuente, onOpen, }: {
             </div>
             {followed.not_followed_albums > 0 && (<div>
                 <a href="#unfollowed" onClick={(e) => (e.preventDefault(), onOpen())}>
-                  See the {f(followed.not_followed_albums)} albums →
+                  See the {countOf(followed.not_followed_albums, 'album')} →
                 </a>
               </div>)}
           </div>)}
@@ -438,7 +439,7 @@ function PorDecada({ data }: {
             },
         ]}/>
         {(data?.own_year_not_read_yet ?? 0) > 0 && (<div className="pan-foot" style={{ marginTop: 0 }}>
-            The year of {f(data!.own_year_not_read_yet)} files in your own collection has
+            The year of {countOf(data!.own_year_not_read_yet, 'file')} in your own collection has
             not been read yet: the next scan reads it.
           </div>)}
       </div>
@@ -454,12 +455,14 @@ function ImportadosPorMes({ items, }: {
         month: string;
         files: number;
         with_lyrics: number;
+        instrumental: number;
     }[];
 }) {
     const [meses, setMeses] = useState<number>(24);
     const vista = meses ? items.slice(-meses) : items;
     const mayor = Math.max(1, ...vista.map((m) => m.files));
     const con = vista.reduce((a, m) => a + m.with_lyrics, 0);
+    const inst = vista.reduce((a, m) => a + m.instrumental, 0);
     const total = vista.reduce((a, m) => a + m.files, 0);
     return (<section className="pan-section quaver">
       <div className="pan-section-head">
@@ -475,11 +478,12 @@ function ImportadosPorMes({ items, }: {
             </button>))}
         </div>
         <div className="cov-months">
-          {vista.map((m) => (<div key={m.month} title={`${m.month}: ${f(m.files)} imported, ${f(m.with_lyrics)} with their lyric`} style={{ height: `${(m.files / mayor) * 100}%` }}>
+          {vista.map((m) => (<div key={m.month} title={`${m.month}: ${f(m.files)} imported, ${f(m.with_lyrics)} with their lyric${m.instrumental ? `, ${f(m.instrumental)} instrumental` : ''}`} style={{ height: `${(m.files / mayor) * 100}%` }}>
               <span style={{
-                flex: `${m.files - m.with_lyrics} 1 0`,
+                flex: `${m.files - m.with_lyrics - m.instrumental} 1 0`,
                 background: 'color-mix(in oklch, var(--ac) 24%, var(--bg-panel))',
             }}/>
+              <span style={{ flex: `${m.instrumental} 1 0`, background: 'var(--inst)' }}/>
               <span style={{ flex: `${m.with_lyrics} 1 0`, background: 'var(--cov-lidarr)' }}/>
             </div>))}
         </div>
@@ -489,8 +493,9 @@ function ImportadosPorMes({ items, }: {
         </div>
         <Legend segments={[
             { n: con, bg: 'var(--cov-lidarr)', label: 'with lyric' },
+            ...(inst ? [{ n: inst, bg: 'var(--inst)', label: 'instrumental' }] : []),
             {
-                n: total - con,
+                n: total - con - inst,
                 bg: 'color-mix(in oklch, var(--ac) 24%, var(--bg-panel))',
                 label: 'without',
             },
@@ -510,7 +515,7 @@ function EspacioEnDisco({ data, loading }: {
     const raices = (data?.disks ?? []).flatMap((d) => d.roots);
     const carpetas = (propia: boolean) => {
         const n = raices.filter((r) => r.own === propia).length;
-        return `${n} ${n === 1 ? 'folder' : 'folders'}`;
+        return countOf(n, 'folder');
     };
     return (<section className="pan-section quaver">
       <div className="pan-section-head">
@@ -611,7 +616,7 @@ function NoVigilados({ tracks, onClose }: {
     onClose: () => void;
 }) {
     const [desde, setDesde] = useState(0);
-    return (<PagedModal<NotFollowed> title="Albums Lidarr does not follow" count={(total) => `${f(total)} albums · ${f(tracks)} tracks on disk`} url={(offset, limit) => `/api/v1/coverage/not-followed?offset=${offset}&limit=${limit}`} offset={desde} onOffset={setDesde} head={['Album', 'Artist', 'Not monitored', 'On disk']} row={(r) => (<tr className="table-row" key={r.album_id}>
+    return (<PagedModal<NotFollowed> title="Albums Lidarr does not follow" count={(total) => `${countOf(total, 'album')} · ${countOf(tracks, 'track')} on disk`} url={(offset, limit) => `/api/v1/coverage/not-followed?offset=${offset}&limit=${limit}`} offset={desde} onOffset={setDesde} head={['Album', 'Artist', 'Not monitored', 'On disk']} row={(r) => (<tr className="table-row" key={r.album_id}>
           <td>{r.album}</td>
           <td className="cell-data">{r.artist}</td>
           <td className="cell-data">{r.not_monitored}</td>

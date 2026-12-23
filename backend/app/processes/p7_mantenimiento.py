@@ -14,20 +14,21 @@ from app.clients.lidarr import LidarrAuthError, LidarrClient, LidarrError
 from app.clients.lrclib import LrclibClient
 from app.core.circuito import get_circuit
 from app.core.config import get_settings
-from app.core.privado import nuevo_privado
+from app.core.privado import BACKUP_PREFIX, nuevo_privado
 from app.core.registro import get_logger, human_duration, human_size, local_now, named
 from app.core.settings_store import (
     get_app_settings,
+    host_config_path,
     is_configured,
     scans_to_confirm_absence,
 )
-from app.db.base import utcnow
+from app.db.base import in_values, utcnow
 from app.db.enums import (
     HUMAN_SOURCES,
     NEEDS_REVIEW_STATUSES,
-    NO_LYDARR_LYRIC,
     ActionType,
     CatalogStatus,
+    DiscardReason,
     EntityType,
     FileStatus,
     LyricsSource,
@@ -79,14 +80,12 @@ from app.services.lrc import (
     lyric_paths_for,
     read_lrc_detail,
     strip_lrc_header,
-    txt_path_for,
     validate_lrc,
 )
 from app.services.mensajes import clear_message, raise_message
-from app.services.normalizacion import normalize_text, normalize_title
 from app.services.otra_version import version_doubt
 from app.services.reciclaje import Discarded, RecycleError, discard_file
-from app.services.rutas import downed_roots, is_own_root, local_roots, path_key, root_of
+from app.services.rutas import downed_roots, local_roots, path_key, root_of
 from app.services.tareas import (
     TaskBusy,
     TaskOutcome,
@@ -96,6 +95,7 @@ from app.services.tareas import (
     task_cadence,
     task_run,
 )
+from app.services.txt_ajeno_nota import note_foreign_txt
 
 log = get_logger("Maintenance")
 TASK_RETRY_LYRICS = "retry_lyrics"
@@ -130,17 +130,20 @@ _CADENCIA = {nombre: ajuste for nombre, (_madre, ajuste) in SUBTASKS.items()}
 _HOLGURA_CADENCIA = timedelta(minutes=10)
 
 
+def subtask_due_at(name: str, last_run_at: datetime | None) -> datetime | None:
+    dias = getattr(get_app_settings(), _CADENCIA[name])
+    if dias <= 1 or last_run_at is None:
+        return None
+    return last_run_at + timedelta(days=dias) - _HOLGURA_CADENCIA
+
+
 async def _le_toca(name: str) -> bool:
     if name in get_app_settings().disabled_tasks:
         return False
-    dias = getattr(get_app_settings(), _CADENCIA[name])
-    if dias <= 1:
-        return True
     async with session_scope() as session:
         fila = await session.scalar(select(Task).where(Task.name == name))
-    if fila is None or fila.last_run_at is None:
-        return True
-    return fila.last_run_at <= utcnow() - timedelta(days=dias) + _HOLGURA_CADENCIA
+    desde = subtask_due_at(name, fila.last_run_at if fila else None)
+    return desde is None or desde <= utcnow()
 
 
 def _absorb(
@@ -331,6 +334,7 @@ async def recycle_orphan_lyrics() -> MaintenanceResult:
                         session,
                         origin=stored_path,
                         destination=moved,
+                        reason=DiscardReason.ORPHAN,
                         file_id=link.file_id,
                     )
                 link.lrc_path = None
@@ -624,11 +628,14 @@ async def handle_decataloged() -> MaintenanceResult:
             if track_ids:
                 affected = list(
                     await session.scalars(
-                        select(File).where(File.track_id.in_(track_ids))
+                        select(File).where(in_values(File.track_id, track_ids))
                     )
                 )
+                caidas = await asyncio.to_thread(downed_roots)
                 for item in affected:
                     hay = await asyncio.to_thread(presencia.presence, item.path)
+                    if root_of(item.path) in caidas:
+                        hay = presencia.Presence.UNKNOWN
                     if hay is not presencia.Presence.ABSENT:
                         item.track_id = None
                         item.catalog_status = CatalogStatus.UNCATALOGED
@@ -697,7 +704,9 @@ async def backup_database() -> MaintenanceResult:
     )
 
 
-_FECHA_DE_RESPALDO = re.compile("^lydarr_.*?(\\d{8}_\\d{6})\\.(?:db|zip)$")
+_FECHA_DE_RESPALDO = re.compile(
+    f"^{re.escape(BACKUP_PREFIX)}.*?(\\d{{8}}_\\d{{6}})\\.(?:db|zip)$"
+)
 
 
 def _run_backup() -> tuple[Path, int]:
@@ -716,8 +725,8 @@ def _run_backup() -> tuple[Path, int]:
     folder = settings.backups_path
     folder.mkdir(parents=True, exist_ok=True)
     stamp = local_now().strftime("%Y%m%d_%H%M%S")
-    destination = folder / f"lydarr_backup_v{__version__}_{stamp}.zip"
-    copia = folder / f".lydarr_{stamp}.db.tmp"
+    destination = folder / f"{BACKUP_PREFIX}backup_v{__version__}_{stamp}.zip"
+    copia = folder / f".{BACKUP_PREFIX}{stamp}.db.tmp"
     temporal = folder / f".{destination.name}.tmp"
     try:
         nuevo_privado(copia)
@@ -731,7 +740,7 @@ def _run_backup() -> tuple[Path, int]:
                 target.close()
         finally:
             source.close()
-        config_xml = settings.config_dir / CONFIG_XML
+        config_xml = host_config_path()
         with zipfile.ZipFile(temporal, "w", zipfile.ZIP_DEFLATED) as archivo:
             archivo.write(copia, "lydarr.db")
             if presencia.is_file(config_xml):
@@ -744,7 +753,7 @@ def _run_backup() -> tuple[Path, int]:
         temporal.unlink(missing_ok=True)
     cutoff = local_now() - timedelta(days=app_settings.backup_retention_days)
     removed = 0
-    for old in folder.glob("lydarr_*"):
+    for old in folder.glob(f"{BACKUP_PREFIX}*"):
         encontrada = _FECHA_DE_RESPALDO.match(old.name)
         if old == destination or encontrada is None:
             continue
@@ -863,8 +872,9 @@ async def _hand_over_existing_link(
     async with session_scope() as session:
         link = await session.scalar(
             select(FileLyrics).where(
-                FileLyrics.lrc_path_lower.in_(
-                    [path_key(ruta) for ruta in lyric_paths_for(audio_path)]
+                in_values(
+                    FileLyrics.lrc_path_lower,
+                    [path_key(ruta) for ruta in lyric_paths_for(audio_path)],
                 )
             )
         )
@@ -966,19 +976,11 @@ async def _import_foreign_lrc(counts: dict[str, int]) -> None:
             row = await session.get(File, file_id)
             if row is None:
                 continue
-            title = row.tag_title or Path(audio_path).stem
-            identity = (
-                normalize_text(tag_artist),
-                normalize_title(title),
-                int(round(duration_s)),
-            )
-            lyric = await session.scalar(
-                select(Lyrics).where(
-                    Lyrics.artist_norm == identity[0],
-                    Lyrics.title_norm == identity[1],
-                    Lyrics.duration_s == identity[2],
-                )
-            )
+            pedido = await p4_letras.lyric_identity_of(session, row)
+            if pedido is None:
+                continue
+            identity = pedido.identity
+            lyric = await p4_letras.lyric_by_identity(session, identity)
             if lyric is not None and _difiere(
                 body, document, lyric.synced_content, lyric.plain_content
             ):
@@ -991,8 +993,8 @@ async def _import_foreign_lrc(counts: dict[str, int]) -> None:
                     artist_norm=identity[0],
                     title_norm=identity[1],
                     duration_s=identity[2],
-                    artist=tag_artist,
-                    title=title,
+                    artist=pedido.artist,
+                    title=pedido.title,
                     status=estado,
                     source=source,
                     checked_at=utcnow(),
@@ -1122,86 +1124,8 @@ async def _capture_external_edits(counts: dict[str, int]) -> None:
         await _capture_one(link_id, body, document, fingerprint, counts)
 
 
-_CEDER_CADA = 200
-
-
-def _txt_se_mira(
-    ruta: str,
-    catalogo: CatalogStatus,
-    vinculo: int | None,
-    estado: LyricsStatus | None,
-    con_letra: bool | None,
-    sin_busqueda_propia: bool,
-) -> bool:
-    if not mundos.in_lookup_scope(ruta, catalogo, manual=True):
-        return False
-    if vinculo is None:
-        return sin_busqueda_propia and is_own_root(ruta)
-    if con_letra:
-        return True
-    return estado in NO_LYDARR_LYRIC
-
-
 async def _note_foreign_txt(counts: dict[str, int]) -> None:
-    caidas = await asyncio.to_thread(downed_roots)
-    async with session_scope() as session:
-        candidates = list(
-            await session.execute(
-                select(
-                    File.id,
-                    File.path,
-                    File.foreign_txt_fingerprint,
-                    File.catalog_status,
-                    FileLyrics.id,
-                    FileLyrics.lrc_path,
-                    Lyrics.status,
-                    Lyrics.synced_content.is_not(None)
-                    | Lyrics.plain_content.is_not(None),
-                )
-                .outerjoin(FileLyrics, FileLyrics.file_id == File.id)
-                .outerjoin(Lyrics, Lyrics.id == FileLyrics.lyrics_id)
-                .where(File.status == FileStatus.PRESENT)
-            )
-        )
-    sin_busqueda_propia = not get_app_settings().search_own_collection
-    raices = local_roots()
-    for indice, (
-        file_id,
-        audio_path,
-        antes,
-        catalogo,
-        vinculo,
-        escrita,
-        estado,
-        con_letra,
-    ) in enumerate(candidates):
-        if indice % _CEDER_CADA == 0:
-            await asyncio.sleep(0)
-        raiz = root_of(audio_path, roots=raices)
-        if raiz is None or raiz in caidas:
-            continue
-        txt = txt_path_for(audio_path)
-        huella = None
-        nombrado = escrita is not None and path_key(escrita) == path_key(txt)
-        if (
-            _txt_se_mira(
-                audio_path, catalogo, vinculo, estado, con_letra, sin_busqueda_propia
-            )
-            and (not nombrado)
-            and (
-                await asyncio.to_thread(presencia.presence, txt, follow_symlinks=False)
-                not in (presencia.Presence.ABSENT, presencia.Presence.UNKNOWN)
-            )
-        ):
-            leido = await asyncio.to_thread(lrc_ajeno.read_foreign, txt)
-            huella = leido[0] if leido is not None else None
-        if huella is not None:
-            counts["foreign_txt"] += 1
-        if huella != antes:
-            async with session_scope() as session:
-                item = await session.get(File, file_id)
-                if item is not None:
-                    item.foreign_txt_fingerprint = huella
+    counts["foreign_txt"] += await note_foreign_txt()
 
 
 async def _set_capture_rejected(file_id: int, motivos: list[str] | None) -> None:

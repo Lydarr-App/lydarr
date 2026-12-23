@@ -10,6 +10,7 @@ from app.db.base import utcnow
 from app.db.enums import (
     HUMAN_SOURCES,
     ActionType,
+    DiscardReason,
     EntityType,
     FileStatus,
     LyricsSource,
@@ -17,8 +18,8 @@ from app.db.enums import (
 )
 from app.db.models import File, FileLyrics, Lyrics
 from app.processes import p6_escritura
-from app.processes.p4_letras import rejected_ids
-from app.services import lrc_ajeno
+from app.processes.p4_letras import lyric_by_identity, lyric_identity_of, rejected_ids
+from app.services import descartes, lrc_ajeno
 from app.services.historial import record_action
 from app.services.lrc import (
     ISSUE_DENSITY,
@@ -33,21 +34,15 @@ from app.services.lrc import (
     parse_lrc,
     parse_plain,
     read_lrc_detail,
-    readable_lrc,
     strip_lrc_header,
     txt_path_for,
     validate_lrc,
 )
 from app.services.mundos import in_lookup_scope
-from app.services.normalizacion import (
-    artist_matches,
-    normalize_text,
-    normalize_title,
-    title_matches,
-)
+from app.services.normalizacion import artist_matches, title_matches
 from app.services.pasadas import search_files
 from app.services.reciclaje import RecycleError, discard_file, discard_text
-from app.services.rutas import PathValidationError, path_key, validate_within_root
+from app.services.rutas import PathValidationError, path_key
 from app.services.tareas import TaskBusy
 
 log = get_logger("LyricCompare")
@@ -227,13 +222,7 @@ async def _archivo_de(session: AsyncSession, item: File) -> Path:
 
 
 def _leer(ruta: Path):
-    if readable_lrc(ruta) is None:
-        return None
-    try:
-        destino = validate_within_root(ruta)
-    except PathValidationError:
-        return None
-    return read_lrc_detail(destino)
+    return read_lrc_detail(ruta, within_root=True)
 
 
 def _discrepa(del_audio: str | None, del_lrc: str | None, coincide) -> bool:
@@ -333,6 +322,14 @@ async def keep_file(
             ) from error
         if antes is not None and copia is not None:
             antes["copy"] = str(copia)
+        if copia is not None:
+            await descartes.record(
+                session,
+                origin=str(nombre),
+                destination=copia,
+                reason=DiscardReason.REVIEW,
+                file_id=item.id,
+            )
     lyric.status, lyric.synced_content, lyric.plain_content = (
         estado,
         sincronizada,
@@ -361,6 +358,7 @@ async def keep_file(
     link.lrc_tags = dict(document.tags) or None
     link.written_at = utcnow()
     link.pending_write = False
+    link.retire_file = False
     item.has_lrc = True
     item.lrc_synced = document.is_synced
     item.lrc_accepted_at = utcnow()
@@ -395,44 +393,28 @@ async def keep_file(
     }
 
 
-def _identidad(item: File) -> tuple[str, str, int] | None:
-    if not item.tag_artist or not item.duration_s:
-        return None
-    return (
-        normalize_text(item.tag_artist),
-        normalize_title(item.tag_title or Path(item.path).stem),
-        int(round(item.duration_s)),
-    )
-
-
 async def _letra_por_identidad(session: AsyncSession, item: File) -> Lyrics | None:
-    identidad = _identidad(item)
-    if identidad is None:
+    pedido = await lyric_identity_of(session, item)
+    if pedido is None:
         return None
-    return await session.scalar(
-        select(Lyrics).where(
-            Lyrics.artist_norm == identidad[0],
-            Lyrics.title_norm == identidad[1],
-            Lyrics.duration_s == identidad[2],
-        )
-    )
+    return await lyric_by_identity(session, pedido.identity)
 
 
 async def _letra_de_la_cancion(
     session: AsyncSession, item: File, *, status: LyricsStatus
 ) -> tuple[Lyrics | None, bool]:
-    identidad = _identidad(item)
-    if identidad is None:
+    pedido = await lyric_identity_of(session, item)
+    if pedido is None:
         return (None, False)
-    titulo = item.tag_title or Path(item.path).stem
-    lyric = await _letra_por_identidad(session, item)
+    lyric = await lyric_by_identity(session, pedido.identity)
     if lyric is None:
+        artist_norm, title_norm, duracion = pedido.identity
         lyric = Lyrics(
-            artist_norm=identidad[0],
-            title_norm=identidad[1],
-            duration_s=identidad[2],
-            artist=item.tag_artist,
-            title=titulo,
+            artist_norm=artist_norm,
+            title_norm=title_norm,
+            duration_s=duracion,
+            artist=pedido.artist,
+            title=pedido.title,
             status=status,
         )
         session.add(lyric)
@@ -523,6 +505,14 @@ async def discard_and_search(session: AsyncSession, item: File) -> dict[str, Any
         raise CompareError(
             "The .lrc could not be removed, so nothing was changed."
         ) from error
+    if destino is not None:
+        await descartes.record(
+            session,
+            origin=str(ruta),
+            destination=destino,
+            reason=DiscardReason.REVIEW,
+            file_id=item.id,
+        )
     link = await session.scalar(select(FileLyrics).where(FileLyrics.file_id == item.id))
     if link is not None:
         link.lrc_path = None

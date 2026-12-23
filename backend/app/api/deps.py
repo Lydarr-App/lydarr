@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 import secrets
 import time
 from collections.abc import Callable, Iterable
@@ -7,7 +8,7 @@ from typing import Annotated
 from fastapi import Cookie, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.autenticacion import COOKIE_NAME, constant_time_equals, read_session
+from app.core.autenticacion import COOKIE_NAME, constant_time_equals, current_session
 from app.core.registro import get_logger
 from app.core.settings_store import (
     get_app_settings,
@@ -17,6 +18,7 @@ from app.core.settings_store import (
 from app.db.base import utcnow
 from app.db.models import ApiUsage
 from app.db.session import get_db_session, session_scope
+from app.services import presencia
 from app.services.webhook_cola import WRONG_TOKEN
 
 log = get_logger("Api")
@@ -24,8 +26,19 @@ Session = Annotated[AsyncSession, Depends(get_db_session)]
 BATCH_MAX = 500
 
 
+def presence_or_409(path: str | os.PathLike[str], message: str) -> presencia.Presence:
+    hay = presencia.presence(path)
+    if hay is presencia.Presence.UNKNOWN:
+        raise HTTPException(status.HTTP_409_CONFLICT, message)
+    return hay
+
+
 def pct(part: int, whole: int) -> float:
     return round(100 * part / whole, 1) if whole else 0.0
+
+
+def lyrics_pct(synced: int, plain: int, instrumental: int, total: int) -> float:
+    return pct(synced + plain, total - instrumental)
 
 
 _SECRET_BYTES = {"api_key": 16, "webhook_token": 16, "auth_secret": 32}
@@ -86,7 +99,7 @@ async def require_api_key_or_session(
     session_cookie: Annotated[str | None, Cookie(alias=COOKIE_NAME)] = None,
 ) -> None:
     settings = get_app_settings()
-    if session_cookie and read_session(session_cookie, settings.auth_secret):
+    if current_session(session_cookie, settings.auth_secret, settings.auth_method):
         return
     await require_api_key(request, x_api_key)
 
@@ -213,23 +226,6 @@ def masked(value: str) -> str:
     return f"{'•' * 12}{value[-4:]}"
 
 
-__all__ = [
-    "Page",
-    "Pagination",
-    "Session",
-    "ensure_secrets",
-    "masked",
-    "ArtistPagination",
-    "MAX_DAYS",
-    "WRONG_KEY",
-    "count_usage",
-    "note_rejection",
-    "record_usage",
-    "require_api_key",
-    "require_webhook_token",
-]
-
-
 def sort_column(sort: str, allowed: Iterable[str]) -> str:
     permitidas = sorted(allowed)
     if sort not in permitidas:
@@ -238,3 +234,28 @@ def sort_column(sort: str, allowed: Iterable[str]) -> str:
             f"Unknown sort column: {sort[:40]!r}. Valid: {', '.join(permitidas)}.",
         )
     return sort
+
+
+__all__ = [
+    "ArtistPagination",
+    "BATCH_MAX",
+    "MAX_DAYS",
+    "WRONG_KEY",
+    "Page",
+    "Pagination",
+    "Session",
+    "count_usage",
+    "ensure_secrets",
+    "lyrics_pct",
+    "masked",
+    "new_secret",
+    "note_rejection",
+    "page_head",
+    "pct",
+    "presence_or_409",
+    "record_usage",
+    "require_api_key",
+    "require_api_key_or_session",
+    "require_webhook_token",
+    "sort_column",
+]

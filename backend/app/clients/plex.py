@@ -3,8 +3,10 @@ from typing import Any, Self
 import httpx
 from app.clients.salida import outbound_options
 from app.core.circuito import CircuitBreaker, get_circuit
+from app.core.registro import get_logger
 from app.core.settings_store import get_app_settings
 
+log = get_logger("PlexClient")
 CIRCUIT_NAME = "plex"
 
 
@@ -75,10 +77,13 @@ class PlexClient:
                 method, f"{self._base}{path}", params=params
             )
         except httpx.RequestError as error:
+            log.warning("%s %s failed: %s", method, path, type(error).__name__)
             self._circuit.record_failure(f"{type(error).__name__} talking to Plex")
             raise PlexUnavailable(
                 f"Plex did not answer: {type(error).__name__}"
             ) from error
+        if response.status_code >= 400:
+            log.warning("%s %s -> %d", method, path, response.status_code)
         if response.status_code in (401, 403):
             raise PlexError("Plex refused the token. Check it in Settings.")
         if response.status_code >= 500:

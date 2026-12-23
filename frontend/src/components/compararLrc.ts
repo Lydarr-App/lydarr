@@ -84,14 +84,14 @@ export function align(izquierda: Line[], derecha: Line[]): Row[] {
     }
     return filas;
 }
-export function decisionResult(decision: Decision, respuesta: Record<string, unknown>, papelera: boolean): string {
-    const lrc = `The .lrc ${wentAway(papelera)}.`;
+export function decisionResult(decision: Decision, respuesta: Record<string, unknown>, papelera: boolean, ext: string): string {
+    const lrc = `The ${ext} ${wentAway(papelera)}.`;
     if (decision === 'keep_file')
-        return 'The file’s .lrc is now the lyric of this song.';
+        return `The file’s ${ext} is now the lyric of this song.`;
     if (decision === 'use_lydarr')
         return respuesta.written === 0 && Number(respuesta.unchanged) > 0
             ? 'The file already had Lydarr’s lyric, so nothing was rewritten. It was checked again.'
-            : `Lydarr’s lyric was written. The previous .lrc ${wentAway(papelera)}.`;
+            : `Lydarr’s lyric was written. The previous ${ext} ${wentAway(papelera)}.`;
     if (respuesta.searched === false)
         return `${lrc} A lyric pass is running, so the search will happen with the next one.`;
     const r = (respuesta.search ?? {}) as Record<string, unknown>;
@@ -109,9 +109,12 @@ export function decisionResult(decision: Decision, respuesta: Record<string, unk
                             : 'It looks instrumental.'
                     : n('written') > 0
                         ? 'Lydarr’s lyric was written back in its place.'
-                        : 'Nothing turned up on LRCLIB yet. Lydarr retries weekly.';
+                        : 'Nothing turned up on LRCLIB yet. Lydarr tries again on the next retry.';
     return `${lrc} ${despues}`;
 }
 export function extensionDe(data: Comparison): string {
-    return data.lyric_file?.toLowerCase().endsWith('.txt') ? '.txt' : '.lrc';
+    return extensionOf(data.lyric_file);
+}
+export function extensionOf(path: string | undefined): string {
+    return path?.toLowerCase().endsWith('.txt') ? '.txt' : '.lrc';
 }

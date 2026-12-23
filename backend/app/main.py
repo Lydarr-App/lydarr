@@ -17,6 +17,7 @@ from app import __version__
 from app.api import lrclib as lrclib_api
 from app.api import ping, sesion, webhook
 from app.api.deps import count_usage, ensure_secrets, require_api_key_or_session
+from app.api.v1 import audio as audio_api
 from app.api.v1 import imagenes as imagenes_api
 from app.api.v1 import router as v1_router
 from app.core import sin_servir
@@ -44,6 +45,7 @@ from app.core.settings_store import (
     load_app_settings_sync,
     load_host_config,
     lrclib_fell_back_on_load,
+    mounted_url_base,
     seed_from_environment,
     widened_access_on_load,
 )
@@ -52,15 +54,19 @@ from app.db.migraciones import Unavailable, open_database_async
 from app.db.session import dispose_engine, session_scope
 from app.services import (
     acceso,
+    conversion,
     lidarr_config,
     nivel_elevado,
     presencia,
     reinicio,
+    respaldos,
+    versiones,
     webhook_proceso,
 )
 from app.services.audio import warm_codec_table
 from app.services.avisos_raices import report_discarded_roots
 from app.services.mensajes import clear_message, raise_message
+from app.services.reciclaje import mark_recycle_folders
 from app.services.rutas import warm_roots
 from app.services.tareas import release_orphan_locks
 
@@ -69,7 +75,13 @@ log = get_logger("Lydarr")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    anterior = await asyncio.to_thread(respaldos.apply_pending)
     fallo = await open_database_async()
+    if fallo is not None and anterior is not None:
+        await asyncio.to_thread(
+            respaldos.undo, anterior, "it could not be brought up to this version"
+        )
+        fallo = await open_database_async()
     await asyncio.to_thread(privatiza_base, get_settings().database_path)
     await asyncio.to_thread(privatiza_config_xml, host_config_path())
     await asyncio.to_thread(privatiza_respaldos, get_settings().backups_path)
@@ -80,12 +92,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             leido = await asyncio.to_thread(load_host_config)
             if leido is not None and leido.unreadable:
                 fallo = Unavailable(
-                    f"{get_settings().config_dir / 'config.xml'} cannot be read: {'; '.join(leido.problems)} Fix it, or delete it and Lydarr writes a new one with a new API key, then restart."
+                    f"{host_config_path()} cannot be read: {'; '.join(leido.problems)} Fix it, or delete it and Lydarr writes a new one with a new API key, then restart."
                 )
         except OSError as error:
             log.exception("config.xml cannot be written")
             fallo = Unavailable(
-                f"{get_settings().config_dir / 'config.xml'} cannot be written: {error.strerror or error}. Check the permissions of the config folder."
+                f"{host_config_path()} cannot be written: {error.strerror or error}. Check the permissions of the config folder."
             )
     if fallo is None:
         try:
@@ -93,6 +105,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 await load_app_settings(session)
                 seeded = await seed_from_environment(session)
             await ensure_secrets()
+            await respaldos.report_outcome()
         except (SQLAlchemyError, sqlite3.Error) as error:
             log.exception("The database cannot be read")
             fallo = Unavailable(
@@ -194,6 +207,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         log.exception("The LRCLIB servers notice failed on startup; carrying on")
     try:
+        async with session_scope() as session:
+            await versiones.record_startup(session, __version__)
+    except Exception:
+        log.exception("Recording the app version failed on startup; carrying on")
+    try:
         await asyncio.wait_for(
             asyncio.shield(asyncio.to_thread(warm_roots)),
             timeout=get_app_settings().disk_space_timeout_s,
@@ -202,6 +220,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         log.warning("The root folders did not answer in time on startup")
     except Exception:
         log.exception("Warming the root folders failed on startup; carrying on")
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(asyncio.to_thread(mark_recycle_folders)),
+            timeout=get_app_settings().disk_space_timeout_s,
+        )
+    except TimeoutError:
+        log.warning("The recycle bin did not answer in time on startup")
+    except Exception:
+        log.exception("Marking the recycle bin failed on startup; carrying on")
     try:
         async with session_scope() as session:
             await report_discarded_roots(session)
@@ -250,11 +277,21 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     procesador = asyncio.create_task(webhook_proceso.run_forever())
     cruce = asyncio.create_task(_avisar_cruce_al_arrancar())
     try:
+        await conversion.start()
+    except Exception:
+        log.exception("The transcoding folder could not be emptied; carrying on")
+    try:
         yield
     finally:
         log.info("Lydarr shutting down")
+        bucle = asyncio.get_running_loop()
+        hasta = bucle.time() + get_app_settings().shutdown_grace_s
+        try:
+            await conversion.stop()
+        except Exception:
+            log.exception("The transcoding folder could not be emptied on shutdown")
         if not cruce.done():
-            await asyncio.wait({cruce}, timeout=get_app_settings().shutdown_grace_s)
+            await asyncio.wait({cruce}, timeout=max(0.0, hasta - bucle.time()))
         for tarea in (procesador, cruce):
             tarea.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -340,11 +377,12 @@ def create_app() -> FastAPI:
     reinicio.running_url_base = base
     reinicio.anotar_donde_escucha()
     app.include_router(v1_router, prefix=base)
-    app.include_router(
-        imagenes_api.router,
-        prefix=f"{base}/api/v1",
-        dependencies=[Depends(require_api_key_or_session)],
-    )
+    for lectura in (imagenes_api.router, audio_api.router):
+        app.include_router(
+            lectura,
+            prefix=f"{base}/api/v1",
+            dependencies=[Depends(require_api_key_or_session)],
+        )
     app.include_router(lrclib_api.router, prefix=f"{base}/api")
     app.include_router(webhook.router, prefix=f"{base}/api")
     app.include_router(sesion.router, prefix=f"{base}/api")
@@ -354,8 +392,7 @@ def create_app() -> FastAPI:
 
 
 def _url_base() -> str:
-    raw = get_app_settings().url_base.strip().strip("/")
-    return f"/{raw}" if raw else ""
+    return mounted_url_base(get_app_settings().url_base)
 
 
 def _mount_frontend(app: FastAPI, base: str = "") -> None:

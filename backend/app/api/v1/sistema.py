@@ -54,6 +54,9 @@ from app.core.settings_store import (
     MESSAGE_ACCESS_FELL_BACK,
     MESSAGE_BIND_ADDRESS_FELL_BACK,
     AppSettings,
+    audio_extensions_fell_back_on_load,
+    audio_extensions_ignored_on_load,
+    audio_extensions_notice,
     get_app_settings,
     host_config_path,
     is_configured,
@@ -282,7 +285,12 @@ async def list_tasks(session: Session) -> dict[str, Any]:
                 "running": bool(row) and lock_is_live(row),
                 "progress": _progress(name),
                 "can_run": name in _RUNNERS,
-                "next_run_at": None,
+                "next_run_at": get_scheduler().next_run_from(
+                    _SUBTAREAS[name][0],
+                    p7.subtask_due_at(name, row.last_run_at if row else None),
+                )
+                if name in _SUBTAREAS and name not in get_app_settings().disabled_tasks
+                else None,
             }
         )
     ordenado: list[dict[str, Any]] = []
@@ -595,6 +603,9 @@ async def export_history(
     return {"items": await _filas_del_historial(session, rows)}
 
 
+AUDIO_EXTENSIONS_IGNORED = "audio_extensions_ignored"
+
+
 @router.get(
     "/settings",
     summary="Settings; the password hash, the cookie secret and third-party credentials are masked",
@@ -609,6 +620,8 @@ async def read_settings(request: Request) -> dict[str, Any]:
         data[key] = (
             masked(value) if key in MASKED_IN_API else credenciales.masked(key, value)
         )
+    fuera = audio_extensions_ignored_on_load() or audio_extensions_fell_back_on_load()
+    data[AUDIO_EXTENSIONS_IGNORED] = audio_extensions_notice(fuera)["ignored"]
     return data
 
 
@@ -958,7 +971,11 @@ async def restart() -> dict[str, Any]:
             status.HTTP_409_CONFLICT,
             "Nothing would start Lydarr again here. Restart it with what started it, for example by restarting its container.",
         )
-    reinicio.restart_soon()
+    if not reinicio.restart_soon():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Lydarr is already restarting. Wait a moment and reload the page.",
+        )
     return {"restarting": True, "supervisor": quien}
 
 
@@ -1074,11 +1091,7 @@ def _update_info() -> dict[str, Any]:
         if fallo is not None
         else {}
     )
-    ajustes = get_app_settings()
-    off = (
-        p7.TASK_UPDATE_CHECK in ajustes.disabled_tasks
-        or not ajustes.update_check_url.strip()
-    )
+    off = p7.TASK_UPDATE_CHECK in get_app_settings().disabled_tasks
     if release is None:
         return {"checked": False, "off": off, **falla}
     return {

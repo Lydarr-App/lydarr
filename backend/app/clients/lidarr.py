@@ -63,6 +63,12 @@ class LidarrUnavailable(LidarrError):
     pass
 
 
+class LidarrServerError(LidarrUnavailable):
+    def __init__(self, message: str, *, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class LidarrAuthError(LidarrError):
     pass
 
@@ -83,6 +89,7 @@ class ArtistNotInLidarr(LidarrNotFound):
 class LidarrImage:
     cover_type: str
     url: str
+    remote_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +173,13 @@ class LidarrMediaManagementConfig:
 class LidarrMetadataConfig:
     write_audio_tags: str | None
     scrub_audio_tags: bool | None = None
+
+
+METADATA_WRITER_FIELDS: dict[str, tuple[str, ...]] = {
+    "XbmcMetadata": ("artistMetadata", "albumMetadata", "artistImages", "albumImages"),
+    "RoksboxMetadata": ("trackMetadata", "artistImages"),
+    "WdtvMetadata": ("trackMetadata",),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,6 +320,33 @@ class LidarrClient:
             scrub_audio_tags=_flag_or_none(payload.get("scrubAudioTags")),
         )
 
+    async def get_metadata_writers(self) -> dict[str, dict[str, bool]]:
+        payload = await self._get("metadata")
+        if not isinstance(payload, list):
+            raise LidarrError(
+                "Lidarr answered metadata with something that is not a list"
+            )
+        escritores: dict[str, dict[str, bool]] = {}
+        for item in payload:
+            if not isinstance(item, dict) or item.get("enable") is not True:
+                continue
+            if not isinstance(item.get("fields") or [], list):
+                raise LidarrError(
+                    "Lidarr answered metadata with fields that are not a list"
+                )
+            campos = METADATA_WRITER_FIELDS.get(str(item.get("implementation")))
+            if campos is None:
+                continue
+            valores = {
+                campo.get("name"): campo.get("value")
+                for campo in item.get("fields") or []
+                if isinstance(campo, dict) and isinstance(campo.get("name"), str)
+            }
+            escritores[str(item["implementation"])] = {
+                campo: valores.get(campo) is True for campo in campos
+            }
+        return escritores
+
     async def disable_scrub_audio_tags(self) -> LidarrMetadataConfig:
         actual = await self._get_object("config/metadataprovider")
         if actual.get("scrubAudioTags") is False:
@@ -395,8 +436,9 @@ class LidarrClient:
                         "Lidarr rejected the API key. Check it in Settings, Lidarr."
                     )
                 if response.status_code >= httpx.codes.INTERNAL_SERVER_ERROR:
-                    last_error = LidarrUnavailable(
-                        f"Lidarr responded {response.status_code} on {path}"
+                    last_error = LidarrServerError(
+                        f"Lidarr responded {response.status_code} on {path}",
+                        status=response.status_code,
                     )
                     log.warning("GET %s -> %d", path, response.status_code)
                 elif response.status_code == httpx.codes.NOT_FOUND:
@@ -415,9 +457,18 @@ class LidarrClient:
                 log.debug("Retry %d of %d in %.1f s", attempt + 1, self._retries, delay)
                 await asyncio.sleep(delay)
         circuit.record_failure(str(last_error) if last_error else None)
-        raise LidarrUnavailable(
-            f"Lidarr did not respond after {self._retries + 1} attempts on {path}"
-        ) from last_error
+        raise self._exhausted(path, last_error) from last_error
+
+    def _exhausted(self, path: str, last_error: Exception | None) -> LidarrUnavailable:
+        intentos = self._retries + 1
+        if isinstance(last_error, LidarrServerError):
+            return LidarrServerError(
+                f"Lidarr answered with an error ({last_error.status}) on {path}, {intentos} times",
+                status=last_error.status,
+            )
+        return LidarrUnavailable(
+            f"Lidarr did not respond after {intentos} attempts on {path}"
+        )
 
     async def _get_object(self, path: str) -> dict[str, Any]:
         payload = await self._get(path)
@@ -442,8 +493,9 @@ class LidarrClient:
                         "Lidarr rejected the API key. Check it in Settings, Lidarr."
                     )
                 if response.status_code >= httpx.codes.INTERNAL_SERVER_ERROR:
-                    last_error = LidarrUnavailable(
-                        f"Lidarr responded {response.status_code} on {path}"
+                    last_error = LidarrServerError(
+                        f"Lidarr responded {response.status_code} on {path}",
+                        status=response.status_code,
                     )
                     log.warning("PUT %s -> %d", path, response.status_code)
                 elif response.is_error:
@@ -461,9 +513,7 @@ class LidarrClient:
                 log.debug("Retry %d of %d in %.1f s", attempt + 1, self._retries, delay)
                 await asyncio.sleep(delay)
         circuit.record_failure(str(last_error) if last_error else None)
-        raise LidarrUnavailable(
-            f"Lidarr did not respond after {self._retries + 1} attempts on {path}"
-        ) from last_error
+        raise self._exhausted(path, last_error) from last_error
 
     def _translate(self, path: str | None) -> str | None:
         if not path:
@@ -584,9 +634,16 @@ def _parse_images(raw: object) -> list[LidarrImage]:
     for entry in raw:
         if not isinstance(entry, dict):
             continue
-        url = entry.get("url") or entry.get("remoteUrl")
-        if url:
-            images.append(LidarrImage(cover_type=entry.get("coverType", ""), url=url))
+        url = entry.get("url")
+        if isinstance(url, str) and url:
+            remote = entry.get("remoteUrl")
+            images.append(
+                LidarrImage(
+                    cover_type=entry.get("coverType", ""),
+                    url=url,
+                    remote_url=remote if isinstance(remote, str) else None,
+                )
+            )
     return images
 
 

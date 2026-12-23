@@ -1,6 +1,7 @@
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 import sqlalchemy as sa
 from alembic import op
 
@@ -19,7 +20,17 @@ _CAMPOS = (
     "local_networks",
     "trusted_hosts",
 )
-_FABRICA_DE_ANTES = {"trusted_hosts": ()}
+_FABRICA_DE_ANTES = {
+    "port": 8585,
+    "bind_address": "*",
+    "url_base": "",
+    "api_key": "",
+    "instance_name": "Lydarr",
+    "log_level": "info",
+    "auth_method": "except_local",
+    "local_networks": (),
+    "trusted_hosts": (),
+}
 _AVISO = "trusted_hosts_dropped"
 _AVISO_BIND = "bind_address_fell_back"
 
@@ -28,14 +39,21 @@ def _ahora() -> str:
     return datetime.now(UTC).replace(tzinfo=None).isoformat(sep=" ")
 
 
+def _ya_existe(path: Path) -> bool:
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def upgrade() -> None:
     from app.core.config_xml import read_config_xml, write_config_xml
     from app.core.registro import get_logger
     from app.core.settings_store import (
-        _DEFAULTS,
-        _SEED_WIDENED_ACCESS,
         clean_stored_hosts,
         host_config_path,
+        note_widened_access_seed,
         parse_setting,
     )
 
@@ -51,7 +69,7 @@ def upgrade() -> None:
     }
     borrar = sa.text(f"DELETE FROM settings WHERE key IN ({marcas})")
     path = host_config_path()
-    if path.exists():
+    if _ya_existe(path):
         conexion.execute(borrar, params)
         return
     if not conexion.execute(sa.text("SELECT COUNT(*) FROM settings")).scalar():
@@ -61,7 +79,7 @@ def upgrade() -> None:
     avisos: dict[str, dict] = {}
     for campo in _CAMPOS:
         if campo not in filas:
-            valores[campo] = _FABRICA_DE_ANTES.get(campo, getattr(_DEFAULTS, campo))
+            valores[campo] = _FABRICA_DE_ANTES[campo]
             continue
         crudo = filas[campo]
         if campo == "trusted_hosts":
@@ -70,11 +88,11 @@ def upgrade() -> None:
         valor, problema = parse_setting(campo, crudo)
         if problema is not None:
             log.warning("%s could not be moved to config.xml: %s", campo, problema)
-            valor = getattr(_DEFAULTS, campo)
+            valor = _FABRICA_DE_ANTES[campo]
             if campo == "bind_address":
                 avisos[_AVISO_BIND] = {"problem": f"BindAddress: {problema}"}
             if campo in ("local_networks", "auth_method"):
-                _SEED_WIDENED_ACCESS.add(campo)
+                note_widened_access_seed(campo)
         valores[campo] = valor
     write_config_xml(path, valores)
     releido = read_config_xml(path)

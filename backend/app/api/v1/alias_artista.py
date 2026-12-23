@@ -1,20 +1,29 @@
 from __future__ import annotations
+import asyncio
 from typing import Any
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from app.api.deps import Session
+from app.clients.lrclib import (
+    LrclibClient,
+    LrclibError,
+    LrclibServers,
+    LrclibUnavailable,
+)
 from app.db.base import RowId
-from app.db.enums import ON_DISK, LyricsStatus
+from app.db.enums import ON_DISK
 from app.db.models import File, FileLyrics, Lyrics
+from app.processes.p4_letras import NOTHING_FOUND
 from app.services import alias_artista
 from app.services.mundos import in_lookup_scope
 from app.services.normalizacion import normalize_text
+from app.services.otros_nombres import find_other_names, missing_lyrics_hint
 from app.services.pasadas import search_files
 from app.services.tareas import TaskBusy
 
 router = APIRouter(tags=["artist aliases"])
-_SIN_LETRA = (LyricsStatus.NOT_FOUND, LyricsStatus.REVIEW, LyricsStatus.MEDLEY)
+_buscando_nombres = asyncio.Lock()
 
 
 def _fila(alias: Any) -> dict[str, Any]:
@@ -48,7 +57,7 @@ async def _sin_letra_de(session: Any, artist_norm: str) -> list[int]:
         file_id
         for file_id, path, catalogo, etiqueta, estado in filas
         if normalize_text(etiqueta) == artist_norm
-        and (estado is None or estado in _SIN_LETRA)
+        and (estado is None or estado in NOTHING_FOUND)
         and in_lookup_scope(path, catalogo, manual=True)
     ]
 
@@ -71,6 +80,37 @@ async def add_alias(body: AliasRequest, session: Session) -> dict[str, Any]:
         respuesta["searched"] = False
     respuesta["files"] = len(ids)
     return respuesta
+
+
+@router.post(
+    "/artists/{artist_id}/other-names",
+    summary="Look on LRCLIB for another name of an artist",
+)
+async def other_names(artist_id: RowId, session: Session) -> dict[str, Any]:
+    aviso = await missing_lyrics_hint(session, artist_id)
+    if aviso is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This artist is not missing enough lyrics to look for another name.",
+        )
+    await session.rollback()
+    if _buscando_nombres.locked():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Lydarr is already looking for other names. Try again when it finishes.",
+        )
+    try:
+        async with _buscando_nombres, LrclibServers(factory=LrclibClient) as lrclib:
+            nombres, miradas = await find_other_names(lrclib, aviso)
+    except LrclibUnavailable as error:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
+    except LrclibError as error:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
+    return {
+        "artist": aviso.artist,
+        "looked_at": miradas,
+        "names": [nombre.as_json() for nombre in nombres],
+    }
 
 
 @router.delete("/artist-aliases/{alias_id}", summary="Remove another name of an artist")

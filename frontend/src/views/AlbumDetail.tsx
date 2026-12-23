@@ -1,6 +1,5 @@
 import { Fragment, useState } from 'react';
-import { useQuery } from '../api/hooks';
-import { DETAIL_LOCKS, anyRunning, useRunningTasks } from '../hooks/useRunningTasks';
+import { useDetailQuery } from '../hooks/useDetailQuery';
 import { ActionBar } from '../components/ActionBar';
 import { Cover } from '../components/Cover';
 import { DetailKpi } from '../components/DetailKpi';
@@ -14,7 +13,6 @@ import { href } from '../router';
 import { discName, groupByDisc, toggle } from './agrupado';
 import { QualityBadge, badgeTip } from '../components/QualityBadge';
 import { isLossyClass, qualityCompact, qualityLong } from '../services/calidadAudio';
-import { DETAIL_REFRESH_MS } from '../services/sondeo';
 import { clock } from '../components/marcas';
 export interface Track {
     id: number;
@@ -24,7 +22,7 @@ export interface Track {
     status: string | null;
     duration_s: number | null;
     catalog_duration_ms: number | null;
-    duration_mismatch?: boolean;
+    duration_mismatch: boolean;
     lyrics_status: string | null;
     lyrics_source: string | null;
     file_id: number | null;
@@ -39,7 +37,7 @@ export interface Track {
     bitrate: number | null;
     channels: number | null;
     extension: string | null;
-    quality_class?: string | null;
+    quality_class: string | null;
     elsewhere?: string | null;
 }
 export interface Medium {
@@ -67,7 +65,7 @@ interface AlbumTracks {
         coverage_pct: number;
         catalog_tracks_total: number;
         catalog_tracks_with_file: number;
-        discs?: number;
+        discs: number;
         lyrics_expected_on_disk: number;
         lyrics_written: number;
         lyrics_possible: number;
@@ -80,15 +78,13 @@ interface AlbumTracks {
 export function AlbumDetail({ id }: {
     id: string;
 }) {
-    const corriendo = useRunningTasks();
-    const refresco = anyRunning(corriendo, DETAIL_LOCKS) ? DETAIL_REFRESH_MS : undefined;
-    const album = useQuery<AlbumTracks>(`/api/v1/albums/${encodeURIComponent(id)}/tracks`, undefined, refresco);
-    const enDisco = useQuery<{
+    const album = useDetailQuery<AlbumTracks>(`/api/v1/albums/${encodeURIComponent(id)}/tracks`);
+    const enDisco = useDetailQuery<{
         items: {
             file_id: number;
             on_disk: boolean | null;
         }[];
-    }>(`/api/v1/albums/${encodeURIComponent(id)}/lrc-on-disk`, undefined, refresco);
+    }>(`/api/v1/albums/${encodeURIComponent(id)}/lrc-on-disk`);
     const lrcEnDisco = new Map((enDisco.data?.items ?? []).map((item) => [item.file_id, item.on_disk]));
     const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
     if (!album.data)
@@ -126,7 +122,7 @@ export function AlbumDetail({ id }: {
         <div className="detail-kpis">
           
           
-          <DetailKpi label="Discs" value={String(info.discs ?? grupos.length)} sub={(info.discs ?? grupos.length) > 1 ? 'one folder each' : 'single disc'}/>
+          <DetailKpi label="Discs" value={String(info.discs)} sub={info.discs > 1 ? 'one folder each' : 'single disc'}/>
           
           <DetailKpi label="Audio files" value={<>
                 {info.catalog_tracks_with_file}

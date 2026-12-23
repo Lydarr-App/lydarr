@@ -7,15 +7,15 @@ import { useReview } from '../../components/LidarrReview';
 import { markFirstRun } from '../../components/primeraPartida';
 import { UnsavedChanges } from '../../components/UnsavedChanges';
 import { useAction } from '../../hooks/useAction';
+import { TASK_RETRY_LYRICS } from '../../hooks/useRunningTasks';
 import { useAjustes } from '../../hooks/useAjustes';
 import { useFormulario, usePrueba, type Veredicto } from '../../hooks/useFormulario';
 import { useLrclibTest, usePlexTest } from '../../hooks/usePruebasDeServicio';
 import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { navigate } from '../../router';
 import { PasoColeccion, PasoLetras, PasoLidarr, PasoMusica, PasoPlex, PasoSeguridad, type Eleccion, type PruebaLidarr, type RaizLeida, } from './pasos';
-import { CAMPOS_SEGURIDAD, proposedHost, summary, type Ajustes } from './reglas';
-import { DESTINOS, PROPIAS, conDestino, destinosParaElTest, conPendientes, guardarBorrador, } from '../../services/borrador';
-const FIND_LYRICS = 'retry_lyrics';
+import { CAMPOS_SEGURIDAD, openToPrivateNetworks, proposedHost, summary, type Ajustes } from './reglas';
+import { DESTINOS, PROPIAS, conDestino, carpetasDelBorrador, conPendientes, guardarBorrador, } from '../../services/borrador';
 const P = {
     LIDARR: 1,
     MUSICA: 2,
@@ -42,6 +42,7 @@ function delPaso(paso: number): (clave: string) => boolean {
             return () => false;
     }
 }
+const SECURITY_INTRO_CLOSED = 'Who can open Lydarr. What you already saved keeps private addresses from getting in without a password.';
 const PASOS: {
     label: string;
     tag: string;
@@ -112,7 +113,7 @@ export function Assistant({ step: pedido, setup, onFinished, }: {
     const { run, busy, failure, clear } = useAction();
     const revision = useReview();
     const pendiente = setup?.pending ?? ['lidarr'];
-    const findLyrics = tareas.data?.items.find((tarea) => tarea.name === FIND_LYRICS);
+    const findLyrics = tareas.data?.items.find((tarea) => tarea.name === TASK_RETRY_LYRICS);
     const decidida = setup?.find_lyrics_decided ?? false;
     const enBorrador = borrador[DESTINOS] as Record<number, string> | undefined;
     const destinos = useMemo(() => enBorrador ?? {}, [enBorrador]);
@@ -155,15 +156,14 @@ export function Assistant({ step: pedido, setup, onFinished, }: {
         probar: useCallback(() => api.post<PruebaLidarr>('/api/v1/lidarr/test', { lidarr_url: url, lidarr_api_key: clave }), [url, clave]),
         veredicto: (resultado) => (resultado.authenticated ? 'ok' : 'error'),
     });
+    const huellaCarpetas = JSON.stringify(carpetasDelBorrador(conPendientes(borrador, pendientes)));
     const musica = usePrueba<{
         roots: RaizLeida[];
     }>({
-        huella: JSON.stringify(destinos),
+        huella: huellaCarpetas,
         probar: useCallback(() => api.post<{
             roots: RaizLeida[];
-        }>('/api/v1/setup/test-folders', {
-            mappings: destinosParaElTest(destinos),
-        }), [destinos]),
+        }>('/api/v1/setup/test-folders', JSON.parse(huellaCarpetas)), [huellaCarpetas]),
         veredicto: ({ roots }) => roots.length > 0 && roots.every((raiz) => raiz.readable) ? 'ok' : 'error',
     });
     const lrclib = useLrclibTest(actuales.lrclib_mirrors, actuales.lrclib_base_url);
@@ -223,7 +223,7 @@ export function Assistant({ step: pedido, setup, onFinished, }: {
             return;
         if (paso === P.LETRAS && eleccion !== null) {
             const elegida = await run(async () => {
-                await api.patch(`/api/v1/tasks/${FIND_LYRICS}`, { enabled: eleccion === 'on' });
+                await api.patch(`/api/v1/tasks/${TASK_RETRY_LYRICS}`, { enabled: eleccion === 'on' });
                 tareas.reload();
                 return true;
             }, 'choice');
@@ -326,7 +326,11 @@ export function Assistant({ step: pedido, setup, onFinished, }: {
               Step {paso} of {PASOS.length} · {actual.tag || 'last step'}
             </span>
             <h2>{actual.label}</h2>
-            <p>{actual.intro}</p>
+            <p>
+              {paso === P.SEGURIDAD && guardados && !openToPrivateNetworks(guardados)
+            ? SECURITY_INTRO_CLOSED
+            : actual.intro}
+            </p>
           </div>
           <ErrorPanel error={failure}/>
           {cuerpo}

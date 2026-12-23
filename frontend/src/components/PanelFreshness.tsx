@@ -4,7 +4,7 @@ import type { TaskProgress } from '../api/types';
 import { useQuery } from '../api/hooks';
 import { useAction } from '../hooks/useAction';
 import { useExactMoment, useRelativeMoment } from '../hooks/useMoment';
-import { anyRunning, RunningTasksContext, SCAN_LOCKS } from '../hooks/useRunningTasks';
+import { anyRunning, RunningTasksContext, SCAN_LOCKS, TASK_REFRESH } from '../hooks/useRunningTasks';
 export interface TaskFreshness {
     at: string | null;
     stale: boolean;
@@ -71,7 +71,7 @@ export function PanelFreshness({ freshness }: {
             progress: Etapa | null;
         }[];
     }>(pasada ? '/api/v1/tasks' : null, undefined, 1500);
-    const etapa = tareas.data?.items.find((t) => t.name === 'refresh')?.progress ?? null;
+    const etapa = tareas.data?.items.find((t) => t.name === TASK_REFRESH)?.progress ?? null;
     async function refrescar() {
         await accion(async () => {
             await api.post('/api/v1/refresh');
@@ -79,8 +79,7 @@ export function PanelFreshness({ freshness }: {
     }
     const ocupado = pasada || otraPasada;
     return (<div className="pan-fresh" title={'Every number on this screen comes from these three tasks. If any of them is ' +
-            `stale, so is the screen. The threshold is ${freshness.threshold_hours} hours ` +
-            'and it is the reconcile_freshness_hours setting, not a figure written here.'}>
+            `stale, so is the screen. The threshold is ${freshness.threshold_hours} hours.`}>
       {TAREAS.map(({ key, label }) => {
             const estado = freshnessState(freshness[key], hace);
             return (<div key={key} style={{ minWidth: 0 }}>
@@ -111,8 +110,9 @@ export function PanelFreshness({ freshness }: {
       {failure && <span className="pan-fresh-busy mono">{failure}</span>}
 
       <button type="button" className="pan-fresh-run" onClick={refrescar} disabled={ocupado} title={'Reads the catalogue from Lidarr, then the files from disk, then reconciles ' +
-            'the two. It writes no lyrics and moves no audio. Empty folders are removed ' +
-            'only with "Remove empty folders on scan" on, the same as any other scan.'}>
+            'the two and writes the lyric files still pending. It moves no audio. Empty ' +
+            'folders are removed only with "Remove empty folders on scan" on, the same ' +
+            'as any other scan.'}>
         {pasada ? 'Working…' : 'Refresh now'}
       </button>
 

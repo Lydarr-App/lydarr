@@ -18,6 +18,8 @@ from app.services.rutas import (
 log = get_logger("Recycler")
 _DEFAULT_FOLDER = AppSettings.__dataclass_fields__["recycle_folder_name"].default
 HIDDEN_FOLDER = ".lydarr-recycle"
+MARKER = ".lydarr-bin"
+_MARKER_TEXT = "This folder is a Lydarr recycle bin. Lydarr skips any folder that holds this file.\n"
 
 
 class RecycleError(Exception):
@@ -83,8 +85,42 @@ def ensure_recycle_folders() -> list[Path]:
             log.warning("Could not create the recycle bin %s: %s", papelera, error)
             continue
         log.info("Created the recycle bin: %s", papelera)
+        mark_recycle_bin(papelera)
         creadas.append(papelera)
     return creadas
+
+
+def mark_recycle_bin(papelera: Path) -> None:
+    try:
+        with open(papelera / MARKER, "x", encoding="utf-8") as marca:
+            marca.write(_MARKER_TEXT)
+    except FileExistsError:
+        return
+    except OSError as error:
+        log.warning("Could not mark the recycle bin %s: %s", papelera, error)
+
+
+def mark_recycle_folders() -> None:
+    if not recycle_enabled():
+        return
+    for papelera in recycle_roots():
+        if presencia.presence(papelera) is presencia.Presence.DIR:
+            mark_recycle_bin(papelera)
+
+
+def holds_marker(nombres: Iterable[str]) -> bool:
+    return any((nombre.lower() == MARKER for nombre in nombres))
+
+
+def is_the_marker(ruta: Path, papelera: Path) -> bool:
+    return ruta.parent == papelera and ruta.name.lower() == MARKER
+
+
+def is_marked(carpeta: Path) -> bool:
+    try:
+        return holds_marker(os.listdir(carpeta))
+    except OSError:
+        return False
 
 
 def recycle_names() -> frozenset[str]:
@@ -115,6 +151,7 @@ def recycle_file(
         raise RecycleError(str(error)) from error
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
+        mark_recycle_bin(recycle_root(root))
         move_verified(source, destination)
     except MovedButUnverified as error:
         log.error("Recycled %s but could not confirm it: %s", source, error)
@@ -183,6 +220,7 @@ def recycle_text(
         raise RecycleError(str(error)) from error
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
+        mark_recycle_bin(recycle_root(root))
         lrc.write_lrc_atomic(destination, text)
     except OSError as error:
         log.error("Could not keep a copy of %s: %s", target, error)
@@ -286,9 +324,14 @@ def bin_contents(
             continue
         vistas.append(str(papelera))
         try:
-            for _raiz, dirs, files in os.walk(papelera, onerror=_raise):
+            for raiz, dirs, files in os.walk(papelera, onerror=_raise):
                 carpetas += len(dirs)
-                archivos += len(files)
+                archivos += sum(
+                    (
+                        not is_the_marker(Path(raiz) / nombre, papelera)
+                        for nombre in files
+                    )
+                )
         except OSError:
             sin_mirar.append(f"{papelera} (it could not be read)")
     return BinContents(archivos, carpetas, tuple(sin_mirar), tuple(vistas))
@@ -310,8 +353,9 @@ def empty_bins() -> int:
         try:
             for raiz, dirs, files in os.walk(papelera, topdown=False, onerror=_raise):
                 for nombre in files:
-                    (Path(raiz) / nombre).unlink()
-                    borrados += 1
+                    ruta = Path(raiz) / nombre
+                    ruta.unlink()
+                    borrados += not is_the_marker(ruta, papelera)
                 for nombre in dirs:
                     carpeta = Path(raiz) / nombre
                     if carpeta.is_symlink():

@@ -1,5 +1,6 @@
 import type { SetupStatus } from '../api/types';
-export const TASK_REFRESH = 'refresh';
+import { TASK_REFRESH } from '../hooks/useRunningTasks';
+import { SONDEO_NORMAL_MS } from '../services/sondeo';
 export const FALTA: Record<SetupStatus['pending'][number], {
     title: string;
     text: string;
@@ -31,7 +32,7 @@ export function opensOnItsOwn(status: SetupStatus): boolean {
 }
 const MARCA = 'lydarr.first-run';
 const VISTA = 'running';
-const ESPERA_INICIO_MS = 45000;
+const ESPERA_INICIO_MS = 3 * SONDEO_NORMAL_MS;
 function leer(): string | null {
     try {
         return sessionStorage.getItem(MARCA);

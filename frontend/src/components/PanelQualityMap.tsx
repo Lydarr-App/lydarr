@@ -31,6 +31,7 @@ export interface QualityMap {
     unplaced: {
         depth_unknown: number;
         bitrate_unknown: number;
+        dsd: number;
     };
 }
 const COLOR: Record<string, string> = {
@@ -87,7 +88,8 @@ export function PanelQualityMap({ map, total, onCell, }: {
     const enElMapa = sinPerdida + conPerdida;
     const llenas = map.rows.reduce((a, f) => a + f.cells.filter((n) => n).length + (f.rate_unknown ? 1 : 0) + (f.rate_other ? 1 : 0), 0);
     const sinSitio = map.unplaced.depth_unknown + map.unplaced.bitrate_unknown;
-    const sinClasificar = Math.max(0, total - enElMapa - sinSitio);
+    const dsd = map.unplaced.dsd;
+    const sinClasificar = Math.max(0, total - enElMapa - sinSitio - dsd);
     const tope = celdaMayor(map.rows);
     const renglones: ({
         banda: 'lossless' | 'lossy';
@@ -226,6 +228,11 @@ export function PanelQualityMap({ map, total, onCell, }: {
             {' '}
             Another {formatCount(sinSitio)} have no row: their bit depth or bitrate was
             not read, so there is no quality to place them at.
+          </>)}
+        {!!dsd && (<>
+            {' '}
+            {formatCount(dsd)} {dsd === 1 ? 'is' : 'are'} DSD: 1-bit audio has no row on a
+            PCM bit-depth axis, and counts as Hi-Res.
           </>)}
         {!!sinClasificar && (<>
             {' '}

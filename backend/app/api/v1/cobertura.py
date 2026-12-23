@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from fastapi import APIRouter, Query
 from sqlalchemy import Integer, and_, cast, func, select
-from app.api.deps import Session, pct
+from app.api.deps import Session, lyrics_pct, pct
 from app.core.registro import local_day, local_midnight_utc, local_now
 from app.core.settings_store import get_app_settings
 from app.db.base import SQLITE_MAX_INT
@@ -169,13 +169,13 @@ class _Letras:
             self.busquedas["other"] += 1
 
     def publicar(self) -> dict[str, Any]:
-        with_lyrics = _covered(
-            self.buckets["synced"], self.buckets["plain"], self.buckets["instrumental"]
-        )
+        b = self.buckets
         return {
             "files_total": self.files_total,
-            "with_lyrics": with_lyrics,
-            "pct": pct(with_lyrics, self.files_total),
+            "with_lyrics": b["synced"] + b["plain"],
+            "pct": lyrics_pct(
+                b["synced"], b["plain"], b["instrumental"], self.files_total
+            ),
             "breakdown": dict(self.buckets),
             "expected_on_disk": self.expected,
             "written": self.written,
@@ -438,8 +438,10 @@ async def _needs_you(
 
 
 def map_row_key(
-    grupo: Quality, bit_depth: int | None, bitrate: int | None
+    grupo: Quality, codec: str | None, bit_depth: int | None, bitrate: int | None
 ) -> str | None:
+    if servicio_audio.is_dsd(codec):
+        return None
     if grupo is Quality.LOSSLESS:
         return None if bit_depth is None else f"depth-{bit_depth}"
     if grupo is Quality.LOSSY:
@@ -457,7 +459,7 @@ class _MapaDeCalidad:
         self._codecs: dict[str, dict[str, int]] = {}
         self._filas: dict[str, dict[str, Any]] = {}
         self._rates: set[int] = set()
-        self._sin_sitio = {"depth_unknown": 0, "bitrate_unknown": 0}
+        self._sin_sitio = {"depth_unknown": 0, "bitrate_unknown": 0, "dsd": 0}
 
     def agregar(
         self,
@@ -468,7 +470,7 @@ class _MapaDeCalidad:
         sample_rate: int | None,
         count: int,
     ) -> None:
-        fila = self._clave(grupo, bit_depth, bitrate, count)
+        fila = self._clave(grupo, codec, bit_depth, bitrate, count)
         if fila is None:
             return
         if sample_rate is not None:
@@ -482,9 +484,17 @@ class _MapaDeCalidad:
         suyos[nombre] = suyos.get(nombre, 0) + count
 
     def _clave(
-        self, grupo: Quality, bit_depth: int | None, bitrate: int | None, count: int
+        self,
+        grupo: Quality,
+        codec: str | None,
+        bit_depth: int | None,
+        bitrate: int | None,
+        count: int,
     ) -> str | None:
-        clave = map_row_key(grupo, bit_depth, bitrate)
+        if servicio_audio.is_dsd(codec):
+            self._sin_sitio["dsd"] += count
+            return None
+        clave = map_row_key(grupo, codec, bit_depth, bitrate)
         if grupo is Quality.LOSSLESS:
             if clave is None:
                 self._sin_sitio["depth_unknown"] += count
@@ -793,12 +803,6 @@ async def coverage_history(
                 "plain": row.lyrics_plain,
                 "instrumental": row.lyrics_instrumental,
                 "none": row.lyrics_missing,
-                "coverage_pct": pct(
-                    _covered(
-                        row.lyrics_synced, row.lyrics_plain, row.lyrics_instrumental
-                    ),
-                    row.files_total,
-                ),
                 "expected_on_disk": row.lyrics_expected_on_disk,
                 "written": row.lyrics_written,
                 "written_pct": pct(row.lyrics_written, row.lyrics_expected_on_disk),
@@ -943,7 +947,3 @@ async def coverage_by_artist(session: Session) -> dict[str, Any]:
         )
     items.sort(key=lambda i: (i["name"].casefold(), i["world"]))
     return {"items": items, "without_artist": sin_artista}
-
-
-def _covered(synced: int, plain: int, instrumental: int) -> int:
-    return synced + plain + instrumental

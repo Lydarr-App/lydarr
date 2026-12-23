@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { errorText } from '../hooks/useAction';
 import { useRecycleBin } from '../hooks/useRecycleBin';
-import { useEscape, useFocusTrap } from '../hooks/useVeil';
+import { Modal } from './Modal';
 import { goesAway } from './papelera';
 import { ErrorPanel } from './ErrorPanel';
 import { LyricPreview } from './LyricPreview';
+import { MiniPlayer } from './MiniPlayer';
 import { clock } from './marcas';
+import { countOf } from '../services/cifras';
 export interface Candidate {
     lrclib_id: number;
     url: string;
@@ -70,24 +72,23 @@ function diferencia(gap: number | null): string {
     const redondo = Math.round(gap);
     return redondo === 0 ? '±0 s' : `${redondo > 0 ? '+' : '−'}${Math.abs(redondo)} s`;
 }
-export function ChooseAnother({ lyricsId, scope = 'review', inUse: dada, onClose, onChosen, }: {
+export function ChooseAnother({ lyricsId, scope = 'review', inUse: dada, fileId, onClose, onChosen, }: {
     lyricsId: number;
     scope?: keyof typeof RUTAS;
     inUse?: {
         synced: string | null;
         plain: string | null;
     } | null;
+    fileId?: number | null;
     onClose: () => void;
     onChosen: () => void;
 }) {
     const papelera = useRecycleBin();
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
-    useEscape(onClose);
     const [datos, setDatos] = useState<Candidates | null>(null);
     const [fallo, setFallo] = useState<string | null>(null);
     const [elegido, setElegido] = useState<number | null>(null);
     const [enviando, setEnviando] = useState(false);
+    const [suena, setSuena] = useState<number | null>(null);
     const [pedida, setPedida] = useState<{
         synced: string | null;
         plain: string | null;
@@ -140,22 +141,21 @@ export function ChooseAnother({ lyricsId, scope = 'review', inUse: dada, onClose
             setEnviando(false);
         }
     }
-    return (<div className="veil" onClick={onClose}>
-      <div ref={caja} className="modal choose-modal" role="dialog" aria-label="Choose another lyric" onClick={(event) => event.stopPropagation()}>
-        <div className="modal-head choose-head">
-          <strong>Choose another lyric</strong>
-          {datos && (<span className="mono modal-note">
-              {datos.items.length} candidate{datos.items.length === 1 ? '' : 's'} · your audio{' '}
-              {clock(datos.duration_s)}
-              {datos.duration_suspect ? ' · its length is uncertain' : ''}
-            </span>)}
-        </div>
+    return (<Modal onClose={onClose} className="modal choose-modal" label="Choose another lyric">
+      <div className="modal-head choose-head">
+        <strong>Choose another lyric</strong>
+        {datos && (<span className="mono modal-note">
+            {countOf(datos.items.length, 'candidate')} · your audio{' '}
+            {clock(datos.duration_s)}
+            {datos.duration_suspect ? ' · its length is uncertain' : ''}
+          </span>)}
+      </div>
 
-        <div className="choose-body">
-          <div className="choose-list">
-            {!datos && !fallo && <div className="placeholder">Asking LRCLIB…</div>}
-            {datos?.items.length === 0 && (<div className="placeholder">LRCLIB has nothing for this track right now.</div>)}
-            {datos?.items.map((c) => {
+      <div className="choose-body">
+        <div className="choose-list">
+          {!datos && !fallo && <div className="placeholder">Asking LRCLIB…</div>}
+          {datos?.items.length === 0 && (<div className="placeholder">LRCLIB has nothing for this track right now.</div>)}
+          {datos?.items.map((c) => {
             const estado = estadoDe(c);
             return (<button key={c.lrclib_id} type="button" className={`choose-row${c.lrclib_id === elegido ? ' is-active' : ''}${c.valid && conLetra(c) ? '' : ' is-invalid'}`} disabled={!c.valid || !conLetra(c)} onClick={() => setElegido(c.lrclib_id)} title={!c.valid
                     ? `Cannot be chosen: the ${c.reason ?? 'artist or title'} does not match`
@@ -164,66 +164,67 @@ export function ChooseAnother({ lyricsId, scope = 'review', inUse: dada, onClose
                         : c.rejected
                             ? 'You rejected this one before. You can still choose it.'
                             : undefined}>
-                  <span className="choose-row-main">
-                    <span className={`choose-row-name${c.rejected ? ' is-rejected' : ''}`}>
-                      {c.artist} — {c.title}
-                    </span>
-                    <span className="choose-row-meta">
-                      {estado && (<span className="choose-row-state mono" style={{ color: estado.tone }}>
-                          {estado.label}
-                        </span>)}
-                      <span className="chip mono">{tipoDe(c)}</span>
-                      <span className="choose-row-album">{c.album ?? '—'}</span>
-                    </span>
+                <span className="choose-row-main">
+                  <span className={`choose-row-name${c.rejected ? ' is-rejected' : ''}`}>
+                    {c.artist} — {c.title}
                   </span>
-                  <span className="choose-row-length mono">
-                    <span>{clock(c.duration_s)}</span>{' '}
-                    <span style={{ color: noCuadraFila(c) ? 'var(--warn)' : 'var(--text-dim)' }}>
-                      {diferencia(c.gap_s)}
-                    </span>
+                  <span className="choose-row-meta">
+                    {estado && (<span className="choose-row-state mono" style={{ color: estado.tone }}>
+                        {estado.label}
+                      </span>)}
+                    <span className="chip mono">{tipoDe(c)}</span>
+                    <span className="choose-row-album">{c.album ?? '—'}</span>
                   </span>
-                </button>);
+                </span>
+                <span className="choose-row-length mono">
+                  <span>{clock(c.duration_s)}</span>{' '}
+                  <span style={{ color: noCuadraFila(c) ? 'var(--warn)' : 'var(--text-dim)' }}>
+                    {diferencia(c.gap_s)}
+                  </span>
+                </span>
+              </button>);
         })}
-            <div className="choose-legend mono">
-              Fits: the length of your audio, within the tolerance, and no line after its end.
-              Not valid: the artist or the title does not match.
-            </div>
-          </div>
-
-          <div className="choose-lyrics">
-            <LyricPreview text={inUse?.synced || inUse?.plain || null} synced={Boolean(inUse?.synced)} limit={datos?.duration_s ?? null} label="In use now"/>
-            {candidato && (<LyricPreview text={candidato.synced || candidato.plain} synced={Boolean(candidato.synced)} limit={datos?.duration_s ?? null} label={`${candidato.artist} — ${candidato.title}`}>
-                <div className="choose-link mono">
-                  
-                  <a href={candidato.url} target="_blank" rel="noopener noreferrer">
-                    lrclib #{candidato.lrclib_id} ↗
-                  </a>
-                </div>
-              </LyricPreview>)}
+          <div className="choose-legend mono">
+            Fits: the length of your audio, within the tolerance, and no line after its end.
+            Not valid: the artist or the title does not match.
           </div>
         </div>
 
-        <ErrorPanel error={fallo}/>
-
-        <div className="modal-foot choose-foot">
-          
-          {candidato && noCuadra ? (<span className="choose-warn">
-              This synced lyric is from a {Math.round(candidato.duration_s ?? 0)} s version;
-              yours is {Math.round(datos?.duration_s ?? 0)} s. Its timestamps will drift.
-            </span>) : (<span className="modal-note choose-note">
-              {candidato?.rejected
-                ? 'You rejected this one before. Choosing it takes that back.'
-                : `It replaces the lyric in use and is written to disk. The current file ${goesAway(papelera)} first.`}
-            </span>)}
-          <button className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" disabled={!candidato || !eligible(candidato) || enviando} onClick={elegir}>
-            {noCuadra ? 'Choose anyway' : 'Choose'}
-          </button>
+        <div className="choose-lyrics">
+          <LyricPreview text={inUse?.synced || inUse?.plain || null} synced={Boolean(inUse?.synced)} limit={datos?.duration_s ?? null} label="In use now"/>
+          {candidato && (<LyricPreview text={candidato.synced || candidato.plain} synced={Boolean(candidato.synced)} limit={datos?.duration_s ?? null} label={`${candidato.artist} — ${candidato.title}`} at={suena}>
+              
+              {fileId != null && (<MiniPlayer key={fileId} fileId={fileId} duration={datos?.duration_s} onTime={setSuena}/>)}
+              <div className="choose-link mono">
+                
+                <a href={candidato.url} target="_blank" rel="noopener noreferrer">
+                  lrclib #{candidato.lrclib_id} ↗
+                </a>
+              </div>
+            </LyricPreview>)}
         </div>
       </div>
-    </div>);
+
+      <ErrorPanel error={fallo}/>
+
+      <div className="modal-foot choose-foot">
+        
+        {candidato && noCuadra ? (<span className="choose-warn">
+            This synced lyric is from a {Math.round(candidato.duration_s ?? 0)} s version;
+            yours is {Math.round(datos?.duration_s ?? 0)} s. Its timestamps will drift.
+          </span>) : (<span className="modal-note choose-note">
+            {candidato?.rejected
+                ? 'You rejected this one before. Choosing it takes that back.'
+                : `It replaces the lyric in use and is written to disk. The current file ${goesAway(papelera)} first.`}
+          </span>)}
+        <button className="btn" onClick={onClose}>
+          Cancel
+        </button>
+        <button className="btn btn-primary" disabled={!candidato || !eligible(candidato) || enviando} onClick={elegir}>
+          {noCuadra ? 'Choose anyway' : 'Choose'}
+        </button>
+      </div>
+    </Modal>);
 }
 function noCuadraFila(candidato: Candidate): boolean {
     return Boolean(candidato.synced) && !candidato.fits && candidato.valid;

@@ -1,70 +1,30 @@
 import { enTabla } from '../services/tabla';
+type Tone = 'synced' | 'via-work' | 'plain' | 'inst' | 'inst-maybe' | 'decide' | 'decide-soft' | 'none' | 'err' | 'unsearched';
 interface Style {
     label: string;
-    background: string;
-    color: string;
+    tone: Tone;
 }
 const STYLES: Record<string, Style> = {
-    synced: { label: 'Synced', background: 'rgba(34,193,176,.14)', color: '#3fd6c4' },
-    resolved_via_work: {
-        label: 'Resolved via Work',
-        background: 'rgba(34,193,176,.10)',
-        color: '#3fd6c4',
-    },
-    plain: { label: 'Plain', background: 'rgba(111,142,242,.14)', color: '#8fa6f5' },
-    instrumental: { label: 'Instrumental', background: 'rgba(176,140,240,.14)', color: '#c0a3f4' },
-    possible_instrumental: {
-        label: 'Possible Instrumental',
-        background: 'rgba(176,140,240,.10)',
-        color: '#a78ad8',
-    },
-    instrumental_confirmed: {
-        label: 'Instrumental Confirmed',
-        background: 'rgba(176,140,240,.14)',
-        color: '#c0a3f4',
-    },
-    not_found: { label: 'Not Found', background: 'rgba(255,255,255,.05)', color: '#8d949c' },
-    review: { label: 'Review', background: 'rgba(232,176,75,.14)', color: '#e8b04b' },
-    medley: { label: 'Medley', background: 'rgba(232,176,75,.10)', color: '#d3a45f' },
-    other_version: {
-        label: 'Another Version',
-        background: 'rgba(232,176,75,.14)',
-        color: '#e8b04b',
-    },
-    ends_early: { label: 'Ends Early', background: 'rgba(232,176,75,.10)', color: '#d3a45f' },
-    synced_available: {
-        label: 'Synced Available',
-        background: 'rgba(232,176,75,.14)',
-        color: '#e8b04b',
-    },
-    provenance_doubt: {
-        label: 'Signed as Yours',
-        background: 'rgba(232,176,75,.14)',
-        color: '#e8b04b',
-    },
-    not_a_cover: { label: 'Not a Cover', background: 'rgba(255,255,255,.05)', color: '#8d949c' },
-    no_work: { label: 'No Work Found', background: 'rgba(255,255,255,.05)', color: '#8d949c' },
-    work_without_lyrics: {
-        label: 'Work Without Lyrics',
-        background: 'rgba(255,255,255,.05)',
-        color: '#8d949c',
-    },
-    work_ambiguous: {
-        label: 'Work Ambiguous',
-        background: 'rgba(232,176,75,.14)',
-        color: '#e8b04b',
-    },
-    validation_failed: {
-        label: 'Validation Failed',
-        background: 'rgba(226,86,77,.14)',
-        color: '#ef7a71',
-    },
+    synced: { label: 'Synced', tone: 'synced' },
+    resolved_via_work: { label: 'Resolved via Work', tone: 'via-work' },
+    plain: { label: 'Plain', tone: 'plain' },
+    instrumental: { label: 'Instrumental', tone: 'inst' },
+    possible_instrumental: { label: 'Possible Instrumental', tone: 'inst-maybe' },
+    instrumental_confirmed: { label: 'Instrumental Confirmed', tone: 'inst' },
+    not_found: { label: 'Not Found', tone: 'none' },
+    review: { label: 'Review', tone: 'decide' },
+    medley: { label: 'Medley', tone: 'decide-soft' },
+    other_version: { label: 'Another Version', tone: 'decide' },
+    ends_early: { label: 'Ends Early', tone: 'decide-soft' },
+    synced_available: { label: 'Synced Available', tone: 'decide' },
+    provenance_doubt: { label: 'Signed as Yours', tone: 'decide' },
+    not_a_cover: { label: 'Not a Cover', tone: 'none' },
+    no_work: { label: 'No Work Found', tone: 'none' },
+    work_without_lyrics: { label: 'Work Without Lyrics', tone: 'none' },
+    work_ambiguous: { label: 'Work Ambiguous', tone: 'decide' },
+    validation_failed: { label: 'Validation Failed', tone: 'err' },
 };
-const UNSEARCHED: Style = {
-    label: 'Not Searched',
-    background: 'rgba(255,255,255,.03)',
-    color: '#6e757d',
-};
+const UNSEARCHED: Style = { label: 'Not Searched', tone: 'unsearched' };
 function styleOf(status: string | null): Style {
     return status ? (enTabla(STYLES, status) ?? fallback(status)) : UNSEARCHED;
 }
@@ -75,10 +35,10 @@ export function StatusChip({ status }: {
     status: string | null;
 }) {
     const style = styleOf(status);
-    return (<span className="chip mono" style={{ background: style.background, color: style.color }} title={status ?? 'no lyrics record'}>
+    return (<span className={`chip mono state-chip is-${style.tone}`} title={status ?? 'no lyrics record'}>
       {style.label}
     </span>);
 }
 function fallback(status: string): Style {
-    return { label: status.replace(/_/g, ' '), background: 'rgba(255,255,255,.05)', color: '#8d949c' };
+    return { label: status.replace(/_/g, ' '), tone: 'none' };
 }

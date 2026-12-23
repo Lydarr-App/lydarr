@@ -1,9 +1,11 @@
 from __future__ import annotations
+import json
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from enum import Enum as PyEnum
-from typing import Annotated
+from typing import Annotated, Any
 from annotated_types import Interval
-from sqlalchemy import DateTime, Enum, MetaData
+from sqlalchemy import ColumnElement, DateTime, Enum, MetaData, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 NAMING_CONVENTION = {
@@ -44,3 +46,9 @@ class TimestampMixin:
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
+def in_values(columna: Any, valores: Iterable[Any]) -> ColumnElement[bool]:
+    lista = json.dumps(list(valores))
+    abierta = func.json_each(lista).table_valued("value")
+    return columna.in_(select(abierta.c.value))

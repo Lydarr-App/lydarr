@@ -3,9 +3,9 @@ import html
 import json
 from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
-from app.core.config import get_settings
-from app.core.config_xml import FILE_NAME, read_config_xml
+from app.core.config_xml import read_config_xml
 from app.core.red import is_local
+from app.core.settings_store import host_config_path
 from app.db.migraciones import Unavailable
 
 _SOLO_LA_MAQUINA = ("127.0.0.0/8",)
@@ -15,7 +15,7 @@ _redes: tuple[str, ...] = _SOLO_LA_MAQUINA
 
 def activate(motivo: Unavailable) -> None:
     global _actual, _redes
-    hc = read_config_xml(get_settings().config_dir / FILE_NAME)
+    hc = read_config_xml(host_config_path())
     if hc is None or hc.closed:
         _redes = _SOLO_LA_MAQUINA
     else:

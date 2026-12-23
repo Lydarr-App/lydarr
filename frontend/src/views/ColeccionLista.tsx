@@ -4,6 +4,7 @@ import { Checkbox } from '../components/Checkbox';
 import { Initials } from '../components/Initials';
 import { useMoment } from '../hooks/useMoment';
 import type { CollectionFile } from './coleccionTipos';
+import { lyricStateLabel } from './coleccionTipos';
 import { reasonLabel, reasonTone, whySort } from './sinCatalogar';
 import { humanSize } from '../services/tamano';
 import { QualityBadge, badgeTip } from '../components/QualityBadge';
@@ -240,16 +241,17 @@ function LyricChip({ file, onRead, }: {
     onRead?: (id: number) => void;
 }) {
     const state = file.lyric.state ?? (file.lyric.on_disk ? 'on disk' : 'none');
+    const label = lyricStateLabel(file.lyric);
     const readable = Boolean(onRead) && (state === 'synced' || state === 'plain');
     if (!readable) {
         return (<span className={`mc-chip mono is-${state.replace(/[^a-z]/g, '')}`} title={state}>
-        {state}
+        {label}
       </span>);
     }
     return (<button className={`mc-chip mono is-${state} is-open`} onClick={(event) => {
             event.stopPropagation();
             onRead?.(file.id);
         }}>
-      {state}
+      {label}
     </button>);
 }

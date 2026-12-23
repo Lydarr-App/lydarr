@@ -2,9 +2,10 @@ import { KeyValue } from '../components/KeyValue';
 import { useState } from 'react';
 import { api } from '../api/client';
 import { useQuery } from '../api/hooks';
-import type { Page } from '../api/types';
+import type { Page, Settings } from '../api/types';
 import { ChooseAnother } from '../components/ChooseAnother';
 import { LyricPreview } from '../components/LyricPreview';
+import { MiniPlayer } from '../components/MiniPlayer';
 import { PageTabs, type PageTab } from '../components/PageTabs';
 import { Pager } from '../components/Pager';
 import { Placeholder } from '../components/Placeholder';
@@ -15,6 +16,7 @@ import { ErrorPanel } from '../components/ErrorPanel';
 import { useAction } from '../hooks/useAction';
 import { useRecycleBin } from '../hooks/useRecycleBin';
 import { goesAway } from '../components/papelera';
+import { countOf } from '../services/cifras';
 import { normalizar } from '../services/filtro';
 import { enTabla } from '../services/tabla';
 import { qualityLong } from '../services/calidadAudio';
@@ -47,6 +49,12 @@ interface ReviewCase {
     attempts: number;
     files: ReviewFile[];
 }
+interface MisalignedPage {
+    total: number;
+    limit: number;
+    offset: number;
+    items: MisalignedPair[];
+}
 interface MisalignedPair {
     file_id: number;
     file_duration_s: number | null;
@@ -57,10 +65,6 @@ interface MisalignedPair {
     lyrics_duration_s: number;
 }
 interface ReviewQueue extends Page<ReviewCase> {
-    misaligned?: {
-        total: number;
-        items: MisalignedPair[];
-    };
     by_kind?: Record<string, number>;
 }
 const TAB_ORDER = [
@@ -80,10 +84,16 @@ const TAB_HINT: Record<string, string> = {
     possible_instrumental: 'LRCLIB has an empty entry',
     medley: 'Several songs in one track',
     other_version: 'Synced lyric from a version of another length',
-    ends_early: 'Last line before 30% of the audio',
     synced_available: 'LRCLIB has a synced version of a plain lyric you made',
     provenance_doubt: 'A lyric file signed as yours that does not fit its track',
 };
+function tabHint(kind: string, corte: unknown): string | undefined {
+    if (kind !== 'ends_early')
+        return TAB_HINT[kind];
+    return typeof corte === 'number'
+        ? `Last line before ${corte}% of the audio`
+        : 'Last line well before the end of the audio';
+}
 const TODA_LA_PESTANA = Number.MAX_SAFE_INTEGER;
 function agrupar(items: ReviewCase[]): {
     artist: string;
@@ -150,7 +160,7 @@ const ACTIONS = {
     search_now: {
         value: 'search_now',
         label: 'Search now',
-        consequence: 'Asks LRCLIB again right now, instead of waiting for the weekly retry.',
+        consequence: 'Asks LRCLIB again right now, instead of waiting for the next retry.',
     },
     choose: {
         value: 'choose',
@@ -170,7 +180,7 @@ const ACTIONS = {
     remove: {
         value: 'remove',
         label: 'Remove this lyric',
-        consequence: (papelera: boolean) => `It is not the right one: the lyric file ${goesAway(papelera)}, this candidate is never offered again, and the weekly retry looks for another.`,
+        consequence: (papelera: boolean) => `It is not the right one: the lyric file ${goesAway(papelera)}, this candidate is never offered again, and the next retry looks for another.`,
     },
     use_synced: {
         value: 'use_synced',
@@ -274,7 +284,7 @@ const EXPLANATIONS: Record<string, {
         label: 'Medley',
         why: [
             'The title looks like a medley, and no source holds a medley as a single piece.',
-            'This was checked after the whole cascade ran, not before: a prototype that cut early left Acroyali / Standing in Motion unresolved, and LRCLIB does have it.',
+            'Lydarr only calls it a medley after the whole search ran: stopping at the title would leave unresolved the medleys LRCLIB does have.',
         ],
         decisions: [
             con(ACTIONS.search_now),
@@ -312,6 +322,7 @@ const FALLBACK: {
 export function Review() {
     const moment = useMoment();
     const papelera = useRecycleBin();
+    const ajustes = useQuery<Settings>('/api/v1/settings');
     const [offset, setOffset] = useState(0);
     const [tab, setTab] = useState('review');
     const [filtro, setFiltro] = useState('');
@@ -322,6 +333,10 @@ export function Review() {
         kind: tab === 'all' ? undefined : tab,
         q: buscado || undefined,
     });
+    const [offsetPares, setOffsetPares] = useState(0);
+    const pares = useQuery<MisalignedPage>('/api/v1/review/misaligned', {
+        offset: offsetPares,
+    });
     const [selected, setSelected] = useState<number | null>(null);
     const [desplegados, setDesplegados] = useState<string[] | null>(null);
     const { run, busy, failure } = useAction();
@@ -331,6 +346,7 @@ export function Review() {
     } | null>(null);
     const [encima, setEncima] = useState<string | null>(null);
     const [eligiendo, setEligiendo] = useState(false);
+    const [suena, setSuena] = useState<number | null>(null);
     const abierto = selected ?? agrupar(queue.data?.items ?? []).flatMap((g) => g.items)[0]?.id;
     const contenido = useQuery<{
         synced: string | null;
@@ -339,10 +355,10 @@ export function Review() {
     }>(abierto === undefined ? null : `/api/v1/lyrics/${abierto}`);
     if (!queue.data)
         return <Placeholder query={queue} empty=""/>;
-    const misaligned = queue.data.misaligned ?? { total: 0, items: [] };
+    const misaligned = pares.data ?? null;
     const porTipo = queue.data.by_kind ?? {};
     const enCola = Object.values(porTipo).reduce((suma, n) => suma + n, 0);
-    if (enCola === 0 && misaligned.total === 0) {
+    if (enCola === 0 && !misaligned?.total) {
         return (<div className="placeholder">
         Nothing needs a decision. Cases land here when Lydarr cannot settle them on its own —
         an incomplete LRCLIB entry, a medley, or a candidate found by a search that is not
@@ -350,11 +366,13 @@ export function Review() {
       </div>);
     }
     if (enCola === 0) {
-        return <MisalignedCard misaligned={misaligned}/>;
+        return <MisalignedCard misaligned={misaligned} onOffset={setOffsetPares}/>;
     }
     const grupos = agrupar(queue.data.items);
     const visibles = grupos.flatMap((g) => g.items);
     const active = visibles.find((item) => item.id === selected) ?? visibles[0];
+    const audible = active?.files[0];
+    const reproductor = audible && (<MiniPlayer key={audible.id} fileId={audible.id} duration={audible.duration_s} onTime={setSuena}/>);
     const tipos = [
         ...TAB_ORDER,
         ...Object.keys(porTipo).filter((kind) => !TAB_ORDER.includes(kind)),
@@ -362,7 +380,7 @@ export function Review() {
     const pestanas: PageTab[] = ['all', ...tipos].map((kind) => ({
         key: kind,
         label: kind === 'all' ? 'All' : statusLabel(kind),
-        title: TAB_HINT[kind],
+        title: tabHint(kind, ajustes.data?.lyrics_ends_early_pct),
         extra: (<span className="page-tab-count mono">
         {kind === 'all' ? enCola : (porTipo[kind] ?? 0)}
       </span>),
@@ -404,7 +422,7 @@ export function Review() {
                 const escritas = respuesta?.search?.written ?? 0;
                 setAviso({
                     texto: escritas > 0
-                        ? `${escritas} lyric file${escritas === 1 ? '' : 's'} written.`
+                        ? `${countOf(escritas, 'lyric file')} written.`
                         : 'LRCLIB had nothing new for this case.',
                     cuando: new Date().toISOString(),
                 });
@@ -423,7 +441,7 @@ export function Review() {
       <div className="card review-queue">
         <div className="card-head review-queue-head">
           <span className="label">
-            {queue.data.total} case{queue.data.total === 1 ? '' : 's'} · by artist
+            {countOf(queue.data.total, 'case')} · by artist
           </span>
           <input className="input" type="search" value={filtro} onChange={(event) => filtrar(event.target.value)} placeholder="Filter by artist or title" aria-label="Filter the queue by artist or title" spellCheck={false}/>
         </div>
@@ -517,10 +535,13 @@ export function Review() {
         </div>
 
         
+        {!(contenido.data?.synced_offer || contenido.data?.synced || contenido.data?.plain) &&
+                reproductor}
         <LyricPreview text={contenido.data?.synced_offer ||
                 contenido.data?.synced ||
                 contenido.data?.plain ||
-                null} synced={Boolean(contenido.data?.synced_offer || contenido.data?.synced)} limit={active.files[0]?.duration_s ?? active.duration_s}>
+                null} synced={Boolean(contenido.data?.synced_offer || contenido.data?.synced)} limit={active.files[0]?.duration_s ?? active.duration_s} at={suena}>
+          {reproductor}
           <DondeAcaba kind={active.kind} synced={contenido.data?.synced ?? null} audio={active.files[0]?.duration_s ?? active.duration_s}/>
         </LyricPreview>
 
@@ -543,8 +564,8 @@ export function Review() {
         </div>
       </div>)}
     </div>
-    <MisalignedCard misaligned={misaligned}/>
-    {eligiendo && active && (<ChooseAnother lyricsId={active.id} inUse={contenido.data} onClose={() => setEligiendo(false)} onChosen={() => {
+    <MisalignedCard misaligned={misaligned} onOffset={setOffsetPares}/>
+    {eligiendo && active && (<ChooseAnother lyricsId={active.id} inUse={contenido.data} fileId={audible?.id} onClose={() => setEligiendo(false)} onChosen={() => {
                 setEligiendo(false);
                 setAviso(null);
                 setSelected(null);
@@ -574,17 +595,17 @@ function DondeAcaba({ kind, synced, audio, }: {
             : `Last line at ${clock(ultima)} · your audio runs to ${clock(audio)}`;
     return <div className="review-lrc-tail mono">{texto}</div>;
 }
-function MisalignedCard({ misaligned, }: {
-    misaligned: {
-        total: number;
-        items: MisalignedPair[];
-    };
+function MisalignedCard({ misaligned, onOffset, }: {
+    misaligned: MisalignedPage | null;
+    onOffset: (offset: number) => void;
 }) {
-    const pairs = misaligned.items;
-    if (pairs.length === 0)
+    if (!misaligned || misaligned.items.length === 0)
         return null;
+    const pairs = misaligned.items;
     return (<div className="card">
-      <div className="card-head label">{misaligned.total} inherited lyrics to check</div>
+      <div className="card-head label">
+        {countOf(misaligned.total, 'inherited lyric')} to check
+      </div>
       <p className="card-note">
         These files took the lyric of another version of the same track, because LRCLIB had
         nothing for their own duration. Nothing was lost — the lyric is here, and if it is
@@ -599,6 +620,7 @@ function MisalignedCard({ misaligned, }: {
             {clock(pair.lyrics_duration_s)}
           </span>
         </div>))}
+      <Pager offset={misaligned.offset} limit={misaligned.limit} total={misaligned.total} onOffset={onOffset}/>
     </div>);
 }
 function gapText(gap: number): string {

@@ -1,11 +1,11 @@
-import { useCallback, useState, type ReactNode, useRef } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { api } from '../../api/client';
 import { LidarrReview, useReview } from '../../components/LidarrReview';
 import type { Settings } from '../../api/types';
 import { errorText, useAction } from '../../hooks/useAction';
 import { RootFolders } from '../../components/RootFolders';
-import { useEscape, useFocusTrap } from '../../hooks/useVeil';
-import { destinosParaElTest } from '../../services/borrador';
+import { Modal } from '../../components/Modal';
+import { DESTINOS, carpetasDelBorrador } from '../../services/borrador';
 interface Props {
     settings: Settings & Record<string, unknown>;
     onChange: (key: string, value: unknown) => void;
@@ -44,7 +44,7 @@ export function LidarrPage({ settings, destinations, onDestination }: Props) {
                 setResult(await api.post<TestResult>('/api/v1/lidarr/test', {
                     lidarr_url: String(settings.lidarr_url ?? ''),
                     lidarr_api_key: String(settings.lidarr_api_key ?? ''),
-                    mappings: destinosParaElTest(destinations),
+                    ...carpetasDelBorrador({ [DESTINOS]: destinations }),
                 }));
             }
             catch (error) {
@@ -91,7 +91,7 @@ function SetupReviewCard() {
       <div className="card-head label">How your Lidarr is set up</div>
       <div className="preview-body">
         <p className="test-intro">
-          Four Lidarr settings that affect your lyrics. Lydarr can fix the ones that can be
+          The Lidarr settings that affect your lyrics. Lydarr can fix the ones that can be
           undone; the rest it only explains.
         </p>
         <LidarrReview review={review} onChanged={setReview}/>
@@ -126,76 +126,71 @@ function TestModal({ result, onClose }: {
     result: TestResult;
     onClose: () => void;
 }) {
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
-    useEscape(onClose);
     const conectado = result.reachable;
     const autenticado = result.authenticated;
     const samples = result.samples;
     const fallan = samples.filter((sample) => sample.exists === false);
     const dudosas = samples.filter((sample) => sample.exists === null);
-    return (<div className="veil" onClick={onClose}>
-      <div ref={caja} className="modal" role="dialog" aria-label="Test connection and paths" onClick={(event) => event.stopPropagation()}>
-        <div className="modal-head">
-          <span className="label">Test connection and paths</span>
-        </div>
+    return (<Modal onClose={onClose} label="Test connection and paths">
+      <div className="modal-head">
+        <span className="label">Test connection and paths</span>
+      </div>
 
-        <div className="preview-body">
-          <Linea label="Connection" estado={conectado ? 'ok' : 'fail'}>
-            {conectado
+      <div className="preview-body">
+        <Linea label="Connection" estado={conectado ? 'ok' : 'fail'}>
+          {conectado
             ? `${result.instance ?? 'Lidarr'} ${result.version ?? ''}`.trim()
             : (result.error ?? 'Could not reach Lidarr.')}
-          </Linea>
+        </Linea>
 
-          <Linea label="API key" estado={!conectado ? 'none' : autenticado ? 'ok' : 'fail'}>
-            {conectado && !autenticado && (result.error ?? 'Lidarr answered with an error.')}
-          </Linea>
+        <Linea label="API key" estado={!conectado ? 'none' : autenticado ? 'ok' : 'fail'}>
+          {conectado && !autenticado && (result.error ?? 'Lidarr answered with an error.')}
+        </Linea>
 
-          <Linea label="Lidarr folders" estado={samples.length === 0
+        <Linea label="Lidarr folders" estado={samples.length === 0
             ? 'none'
             : fallan.length || dudosas.length
                 ? 'fail'
                 : 'ok'}>
-            {autenticado && samples.length === 0 && (<>Lidarr has no artists yet, so there is no path to check.</>)}
-          </Linea>
-          {samples.map((sample) => (<div className="test-sample mono" key={sample.lidarr_path}>
-                
-                <span>{sample.root ?? 'no root folder reported'}</span>
-                {' → '}
-                <span style={{
+          {autenticado && samples.length === 0 && (<>Lidarr has no artists yet, so there is no path to check.</>)}
+        </Linea>
+        {samples.map((sample) => (<div className="test-sample mono" key={sample.lidarr_path}>
+              
+              <span>{sample.root ?? 'no root folder reported'}</span>
+              {' → '}
+              <span style={{
                 color: sample.exists === null
                     ? 'var(--warn-text)'
                     : sample.exists
                         ? 'var(--ok)'
                         : 'var(--err-bright)',
             }}>
-                  {sample.local_path}
-                </span>
-              </div>))}
-          {(fallan.length > 0 || dudosas.length > 0) && (<p className="preview-warn">
-              {resumen(samples.length, fallan.length, dudosas.length)}
-            </p>)}
+                {sample.local_path}
+              </span>
+            </div>))}
+        {(fallan.length > 0 || dudosas.length > 0) && (<p className="preview-warn">
+            {resumen(samples.length, fallan.length, dudosas.length)}
+          </p>)}
 
-          <Linea label="Lidarr setup" estado={!autenticado || result.setup_read === null ? 'none' : result.setup_read ? 'ok' : 'fail'}>
-            {autenticado && result.setup_read === true && 'Read'}
-            {autenticado && result.setup_read === false && "Could not read Lidarr's settings."}
-          </Linea>
-        </div>
+        <Linea label="Lidarr setup" estado={!autenticado || result.setup_read === null ? 'none' : result.setup_read ? 'ok' : 'fail'}>
+          {autenticado && result.setup_read === true && 'Read'}
+          {autenticado && result.setup_read === false && "Could not read Lidarr's settings."}
+        </Linea>
+      </div>
 
-        <div className="modal-foot">
-          
-          <span className="modal-note">
-            {autenticado &&
+      <div className="modal-foot">
+        
+        <span className="modal-note">
+          {autenticado &&
             result.setup_read &&
             !result.setup_saved &&
             'Save to load your root folders and Lidarr setup.'}
-          </span>
-          <button className="btn btn-primary" onClick={onClose}>
-            Close
-          </button>
-        </div>
+        </span>
+        <button className="btn btn-primary" onClick={onClose}>
+          Close
+        </button>
       </div>
-    </div>);
+    </Modal>);
 }
 export function LidarrIntro() {
     return (<div className="note">

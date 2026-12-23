@@ -41,6 +41,7 @@ const GROUPS: Group[] = [
         label: 'System',
         items: [
             { key: 'tasks', label: 'Tasks' },
+            { key: 'backup', label: 'Backup' },
             { key: 'messages', label: 'Messages', badge: 'messages' },
             { key: 'history', label: 'History' },
             { key: 'logs', label: 'Logs' },

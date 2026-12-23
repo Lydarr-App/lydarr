@@ -3,9 +3,9 @@ import os
 import uvicorn
 from app.core.registro import configure_logging, get_logger
 from app.core.settings_store import (
-    _DEFAULTS,
+    bind_address_at_startup,
     bind_address_host,
-    bind_address_problem,
+    factory_value,
     host_config,
     load_app_settings_sync,
     load_host_config,
@@ -21,22 +21,21 @@ def donde_escuchar() -> tuple[str, int]:
     direccion, puerto = (ajustes.bind_address, ajustes.port)
     if host_config() is None:
         crudo = os.environ.get("BIND_ADDRESS")
-        if crudo and direccion == _DEFAULTS.bind_address:
+        if crudo and direccion == factory_value("bind_address"):
             valor, problema = parse_setting("bind_address", crudo)
             if problema is None:
                 direccion = valor
             else:
                 note_bind_fallback(problema)
         crudo = os.environ.get("PORT")
-        if crudo and puerto == _DEFAULTS.port:
+        if crudo and puerto == factory_value("port"):
             valor, problema = parse_setting("port", crudo)
             puerto = valor if problema is None else puerto
-    problema = bind_address_problem(direccion)
+    direccion, problema = bind_address_at_startup(direccion)
     if problema is not None:
         get_logger("Lydarr").error("%s Listening on every interface instead", problema)
         note_bind_fallback(problema)
-        direccion = _DEFAULTS.bind_address
-    reinicio.running_bind_address = direccion.strip()
+    reinicio.running_bind_address = direccion
     reinicio.running_port = puerto
     return (bind_address_host(direccion), puerto)
 

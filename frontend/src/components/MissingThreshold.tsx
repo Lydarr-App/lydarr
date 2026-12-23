@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api/client';
 import type { SystemMessage } from '../api/types';
-import { anyRunning, SCAN_LOCKS, useRunningTasks } from '../hooks/useRunningTasks';
+import { anyRunning, DISK_SCAN_LOCKS, TASK_SCAN_LIBRARY, useRunningTasks } from '../hooks/useRunningTasks';
 import { useAction } from '../hooks/useAction';
 import { formatCount } from '../services/cifras';
 interface ThresholdDetail {
@@ -32,7 +32,7 @@ export function MissingThreshold({ message, onResolved, }: {
         });
         setBusy(null);
     }
-    const escaneando = anyRunning(corriendo, SCAN_LOCKS);
+    const escaneando = anyRunning(corriendo, DISK_SCAN_LOCKS);
     const bloqueo = escaneando ? 'A scan is already running' : undefined;
     return (<div className="band band-err">
       <div className="band-body">
@@ -56,7 +56,7 @@ export function MissingThreshold({ message, onResolved, }: {
         {failed && <p className="band-text is-failed">{failed}</p>}
       </div>
       <div className="band-actions">
-        <button className="btn btn-primary" disabled={busy !== null || escaneando} title={bloqueo} onClick={() => run('scan', '/api/v1/tasks/scan_library/run')}>
+        <button className="btn btn-primary" disabled={busy !== null || escaneando} title={bloqueo} onClick={() => run('scan', `/api/v1/tasks/${TASK_SCAN_LIBRARY}/run`)}>
           {busy === 'scan' ? 'Scanning…' : escaneando ? 'Scan running' : 'Re-scan disk'}
         </button>
         <button className="btn" disabled={busy !== null || escaneando} title={bloqueo} onClick={() => run('accept', '/api/v1/scan/accept-missing')}>

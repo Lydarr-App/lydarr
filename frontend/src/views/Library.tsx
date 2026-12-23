@@ -1,6 +1,5 @@
 import type { CSSProperties } from 'react';
 import { useState } from 'react';
-import { useQuery } from '../api/hooks';
 import type { ArtistSummary, Page } from '../api/types';
 import { Cover } from '../components/Cover';
 import { LyricBar, spreadTitle } from '../components/LyricBar';
@@ -12,11 +11,10 @@ import { useConfigured } from '../hooks/useConfigured';
 import { DENSITIES, useDensity } from '../hooks/useDensity';
 import { href } from '../router';
 import { firstRunState } from '../components/primeraPartida';
-import { useReloadWhenDone } from '../hooks/useReloadWhenDone';
-import { anyRunning, DETAIL_LOCKS, SCAN_LOCKS, useRunningTasks } from '../hooks/useRunningTasks';
+import { useDetailQuery } from '../hooks/useDetailQuery';
+import { anyRunning, SCAN_LOCKS, useRunningTasks } from '../hooks/useRunningTasks';
 import { enTabla } from '../services/tabla';
-import { formatCount } from '../services/cifras';
-import { DETAIL_REFRESH_MS } from '../services/sondeo';
+import { countOf, formatCount } from '../services/cifras';
 const FILTERS: {
     key: string;
     label: string;
@@ -26,7 +24,7 @@ const FILTERS: {
     {
         key: 'incomplete',
         label: 'Incomplete coverage',
-        keep: (artist) => artist.files_total > 0 && artist.coverage_pct < 100,
+        keep: (artist) => artist.files_total > artist.instrumental && artist.coverage_pct < 100,
     },
     { key: 'review', label: 'Needs review', keep: (artist) => artist.needs_review > 0 },
 ];
@@ -35,12 +33,9 @@ export function Library() {
     const [density, setDensity] = useDensity();
     const [offset, setOffset] = useState(0);
     const [initial, setInitial] = useState<string | null>(null);
-    const corriendo = useRunningTasks();
-    const refresco = anyRunning(corriendo, DETAIL_LOCKS) ? DETAIL_REFRESH_MS : undefined;
-    const artists = useQuery<Page<ArtistSummary> & {
+    const artists = useDetailQuery<Page<ArtistSummary> & {
         initials?: string[];
-    }>('/api/v1/artists', initial === null ? { offset } : { offset, initial }, refresco);
-    useReloadWhenDone(DETAIL_LOCKS, artists.reload);
+    }>('/api/v1/artists', initial === null ? { offset } : { offset, initial });
     if (!artists.data) {
         return <Placeholder query={artists} empty=""/>;
     }
@@ -122,12 +117,13 @@ function ArtistCard({ artist, cover, }: {
         <div className="artist-card-id">
           <div className="artist-card-name">{artist.name}</div>
           <div className="artist-card-meta mono">
-            {formatCount(artist.files_total)} files · {artist.albums_total} album
-            {artist.albums_total === 1 ? '' : 's'}
+            {countOf(artist.files_total, 'file')} · {countOf(artist.albums_total, 'album')}
           </div>
         </div>
         
-        {artist.files_total > 0 ? (<div className="artist-card-pct" style={{ color: coverageColor(artist) }} title={`${artist.files_with_lyrics} of ${artist.files_total} files on disk have a lyric`}>
+        {artist.files_total > 0 && artist.files_total === artist.instrumental ? (<div className="artist-card-pct is-absent" title="All of this artist's files are instrumentals: none can have a lyric">
+            —<span className="artist-card-pct-unit mono">instrumental</span>
+          </div>) : artist.files_total > 0 ? (<div className="artist-card-pct" style={{ color: coverageColor(artist) }} title={`${formatCount(artist.files_with_lyrics)} of ${countOf(artist.files_total - artist.instrumental, 'file')} that can have a lyric have one`}>
             {artist.coverage_pct.toFixed(0)}%
             <span className="artist-card-pct-unit mono">lyrics</span>
           </div>) : (<div className="artist-card-pct is-absent" title="Nothing to search: none of this artist's albums are on disk">
@@ -136,7 +132,7 @@ function ArtistCard({ artist, cover, }: {
       </div>
 
       
-      {artist.lyrics_expected_on_disk > artist.lyrics_written && (<div className="artist-card-pending mono" title={`${artist.lyrics_written} of ${artist.lyrics_expected_on_disk} lyrics are in the folder next to their audio`}>
+      {artist.lyrics_expected_on_disk > artist.lyrics_written && (<div className="artist-card-pending mono" title={`${formatCount(artist.lyrics_written)} of ${countOf(artist.lyrics_expected_on_disk, 'lyric')} are in the folder next to their audio`}>
           {formatCount(artist.lyrics_expected_on_disk - artist.lyrics_written)} not
           written to disk
         </div>)}
@@ -144,7 +140,7 @@ function ArtistCard({ artist, cover, }: {
       
       <LyricBar data={artist} className="artist-bar"/>
 
-      <div className="artist-card-foot mono" title={`${artist.catalog_tracks_with_file} of ${artist.catalog_tracks_total} tracks in the Lidarr catalogue have a file on disk`}>
+      <div className="artist-card-foot mono" title={`${formatCount(artist.catalog_tracks_with_file)} of ${countOf(artist.catalog_tracks_total, 'track')} in the Lidarr catalogue have a file on disk`}>
         completeness {artist.completeness_pct.toFixed(0)}%
       </div>
     </a>);
@@ -172,7 +168,7 @@ function EmptyLibrary() {
         <h2 className="empty-title">The first sync is running</h2>
         <p className="empty-text">
           Lydarr is reading your catalogue from Lidarr, then the scan reads every file. Your
-          artists appear here when it finishes.
+          artists appear here as they are read.
         </p>
         <div className="empty-actions">
           <a className="btn" href={href('tasks')}>

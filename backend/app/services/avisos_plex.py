@@ -145,12 +145,19 @@ async def _notify() -> NotifyResult:
             )
     if result.message is None:
         result.message = f"Plex was told about {result.albums} album(s)."
-    log.info(
-        "Plex notified: %d album(s) from %d folder(s), %d not in Plex yet",
-        result.albums,
-        result.folders,
-        len(result.not_found),
-    )
+    if result.status is RunStatus.COMPLETE:
+        log.info(
+            "Plex notified: %d album(s) from %d folder(s), %d not in Plex yet",
+            result.albums,
+            result.folders,
+            len(result.not_found),
+        )
+    else:
+        log.info(
+            "Plex notify stopped: %d album(s) from %d folder(s) told before it, the rest waits for the next run",
+            result.albums,
+            result.folders,
+        )
     return result
 
 

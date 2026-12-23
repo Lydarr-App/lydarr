@@ -3,14 +3,15 @@ import { api, ApiError } from '../api/client';
 import { useQuery } from '../api/hooks';
 import { Checkbox } from '../components/Checkbox';
 import { ConfirmPanel } from '../components/ConfirmPanel';
-import { decisionResult } from '../components/compararLrc';
-import { goesAway, wentAway } from '../components/papelera';
+import { decisionResult, extensionOf } from '../components/compararLrc';
+import { FOR_GOOD_BIN_OFF, goesAway, wentAway } from '../components/papelera';
 import { LrcCompare } from '../components/LrcCompare';
 import { clock } from '../components/marcas';
 import { Placeholder } from '../components/Placeholder';
 import { useMoment } from '../hooks/useMoment';
 import { useAction } from '../hooks/useAction';
 import { useRecycleBin } from '../hooks/useRecycleBin';
+import { countOf, formatCount } from '../services/cifras';
 import { enTabla } from '../services/tabla';
 const RETRY_BATCH_MAX = 500;
 interface Unreadable {
@@ -59,7 +60,6 @@ interface ForeignFile {
     extension: string;
     size: number | null;
     detected_at: string;
-    lidarr_extra?: boolean;
 }
 interface Shelf {
     folder: string;
@@ -88,19 +88,21 @@ interface UnusedLyric {
     lyric_path: string;
     blocks_lyric: boolean;
     issues: string[] | null;
-    has_lydarr_lyric?: boolean;
-    lydarr_says_instrumental?: boolean;
+    has_lydarr_lyric: boolean;
+    lydarr_says_instrumental: boolean;
 }
 interface Problems {
     unreadable: Unreadable[];
-    length_unreadable?: {
+    length_unreadable: {
         id: number;
         path: string;
     }[];
     invalid_lrc: InvalidLrc[];
-    unused_lyrics?: UnusedLyric[];
+    unused_lyrics: UnusedLyric[];
     duplicates: Duplicate[];
     hygiene: Shelf[];
+    hygiene_kept_by_lidarr: number;
+    hygiene_kept_by_name: number;
     scattered: Scattered[];
 }
 const SHELF_STATES: Record<Shelf['state'], {
@@ -123,7 +125,7 @@ const SHELF_STATES: Record<Shelf['state'], {
     },
     alongside_music: {
         title: 'These folders still have their music',
-        note: 'Artwork, notes and whatever else sits next to audio that is still there. Nothing to fix.',
+        note: 'Artwork, notes and whatever else sits next to audio that is still there. What Lidarr keeps itself is left out.',
         audio: { head: 'Audio', of: (shelf) => shelf.audio.present },
     },
 };
@@ -158,6 +160,8 @@ const RECHAZOS_AL_APARTAR: Record<string, string> = {
         'stale: something changed since the scan that listed them here.',
     is_a_lyric_lydarr_wrote: 'Lydarr refused to move them because they are lyrics it wrote: it wrote them after ' +
         'the scan that listed them here. The next scan drops them from this list on its own.',
+    kept_next_to_music: 'Lydarr did not move them because they are now kept next to the music: Lidarr ' +
+        'manages them, or you chose Keep for that name since this list was loaded.',
     lidarr_manages_it: 'Lydarr refused to move them because Lidarr lists them as its own files — most likely ' +
         'it imported them after the last scan. They are Lidarr\'s to move or delete.',
     move_failed: 'They may be gone already, or the folder they go to may not be writable.',
@@ -183,14 +187,6 @@ type SetAside = {
         refused: string;
     }[];
 };
-function claseDeArchivo(file: ForeignFile): string | undefined {
-    return file.lidarr_extra ? 'hyg-file-extra' : undefined;
-}
-function tituloDeArchivo(file: ForeignFile): string | undefined {
-    return file.lidarr_extra
-        ? 'Lidarr moves this one along with the music. Setting it aside works, but Lidarr may put it back.'
-        : undefined;
-}
 function ShelfRow({ shelf, columna, picked, onPicked, onDone, }: {
     shelf: Shelf;
     columna: {
@@ -212,9 +208,14 @@ function ShelfRow({ shelf, columna, picked, onPicked, onDone, }: {
       <td className="mono hyg-files">
         {shelf.files.map((file, indice) => (<span key={file.id}>
             {indice > 0 && ' · '}
-            <span className={claseDeArchivo(file)} title={tituloDeArchivo(file)}>
-              {file.name}
-            </span>
+            {file.name}
+            
+            {shelf.state === 'alongside_music' && (<button className="btn btn-inline" disabled={busy} onClick={() => run(async () => {
+                    await api.post('/api/v1/hygiene/keep', { id: file.id });
+                    onDone();
+                }, `keep:${file.id}`)} title={`Files named ${file.name} next to music stop showing here, in every folder. Undo it in Settings › Library.`}>
+                Keep
+              </button>)}
           </span>))}
         {failure && <div className="hyg-fail">{failure}</div>}
       </td>
@@ -224,7 +225,7 @@ function ShelfRow({ shelf, columna, picked, onPicked, onDone, }: {
         
         <button className="btn" disabled={busy} onClick={() => run(async () => {
             const hecho = await api.post<SetAside>('/api/v1/hygiene/set-aside', {
-                folders: [shelf.folder],
+                files: shelf.files.map((file) => file.id),
             });
             if (hecho.refused?.length) {
                 throw new Error(explicarRechazos(hecho.refused, shelf.files.length));
@@ -232,7 +233,7 @@ function ShelfRow({ shelf, columna, picked, onPicked, onDone, }: {
             onDone();
         }, `shelf:${shelf.folder}`)} title={papelera
             ? 'Moves these files to the recycle bin, where they can be restored. The audio is not touched.'
-            : 'Deletes these files for good: the recycle bin is off. The audio is not touched.'}>
+            : `Deletes these files ${FOR_GOOD_BIN_OFF}. The audio is not touched.`}>
           {busy
             ? papelera
                 ? 'Setting aside…'
@@ -271,7 +272,7 @@ function SetAsidePicked({ items, group, picked, onPicked, onDone, }: {
       {elegidos.length === 0 ? null : asking ? (<>
           <button className="th-cta th-cta-danger" disabled={busy} onClick={() => run(async () => {
                 const hecho = await api.post<SetAside>('/api/v1/hygiene/set-aside', {
-                    folders: elegidos.map((shelf) => shelf.folder),
+                    files: elegidos.flatMap((shelf) => shelf.files.map((file) => file.id)),
                 });
                 setAsking(false);
                 onPicked(new Set());
@@ -284,45 +285,52 @@ function SetAsidePicked({ items, group, picked, onPicked, onDone, }: {
                 ? papelera
                     ? 'Setting aside…'
                     : 'Deleting…'
-                : `Yes, ${archivos} file${archivos === 1 ? '' : 's'}`}
+                : `Yes, ${countOf(archivos, 'file')}`}
           </button>
           <button className="th-cta" disabled={busy} onClick={() => setAsking(false)}>
             Cancel
           </button>
         </>) : (<button className="th-cta" onClick={() => setAsking(true)} title={papelera
-                ? `Moves ${archivos} files from ${elegidos.length} folder` +
-                    `${elegidos.length === 1 ? '' : 's'} to the recycle bin in My Own Collection, ` +
+                ? `Moves ${countOf(archivos, 'file')} from ${countOf(elegidos.length, 'folder')} ` +
+                    `to the recycle bin in My Own Collection, ` +
                     `where they can be restored. No audio is touched and no folder is removed.`
-                : `Deletes ${archivos} files from ${elegidos.length} folder` +
-                    `${elegidos.length === 1 ? '' : 's'} for good: the recycle bin is off. ` +
+                : `Deletes ${countOf(archivos, 'file')} from ${countOf(elegidos.length, 'folder')} ` +
+                    `${FOR_GOOD_BIN_OFF}. ` +
                     `No audio is touched and no folder is removed.`}>
-          {papelera ? 'Set aside' : 'Delete'} {archivos} file{archivos === 1 ? '' : 's'}
+          {papelera ? 'Set aside' : 'Delete'} {countOf(archivos, 'file')}
         </button>)}
     </div>);
 }
-function Hygiene({ shelves, onDone }: {
+function Hygiene({ shelves, keptByLidarr, keptByName, onDone, }: {
     shelves: Shelf[];
+    keptByLidarr: number;
+    keptByName: number;
     onDone: () => void;
 }) {
     const [open, setOpen] = useState<Shelf['state'][]>(['no_music']);
     const [picked, setPicked] = useState<Set<string>>(new Set());
+    const archivos = shelves.reduce((total, shelf) => total + shelf.files.length, 0);
     const groups = (Object.keys(SHELF_STATES) as Shelf['state'][])
         .map((state) => [state, shelves.filter((shelf) => shelf.state === state)] as const)
         .filter(([, items]) => items.length > 0);
     return (<>
       <div className="section-head">
         <span className="section-title">Library hygiene</span>
+        
         <span className="section-note mono">
-          {shelves.length} folders · {shelves.reduce((n, s) => n + s.files.length, 0)}{' '}
-          files that are neither audio nor lyrics
+          {countOf(shelves.length, 'folder')} · {countOf(archivos, 'file')} neither audio nor lyrics
+          {keptByLidarr > 0 && ` · ${formatCount(keptByLidarr)} more that Lidarr keeps`}
+          {keptByName > 0 && ` · ${formatCount(keptByName)} kept by name`}
         </span>
       </div>
 
       <div className="note">
-        These live in folders Lidarr manages. <strong>Lydarr does not judge them</strong> —
-        artwork or scans may be exactly what you want there. What it groups them by is{' '}
-        <strong>whether there is music in the folder</strong>, which is what turns “there is
-        a jpg” into “an album used to live here”.{' '}
+        These live in folders Lidarr manages. Next to music, what Lidarr keeps itself —
+        the files its Metadata writers or Import Extra Files bring — is{' '}
+        <strong>left out</strong>: set aside, Lidarr would put it back. So is what you
+        keep by name with <strong>Keep</strong>. Everything else is
+        listed, and <strong>whether there is music in the folder</strong> is what turns
+        “there is a jpg” into “an album used to live here”.{' '}
         
         Every folder is in exactly one group.
       </div>
@@ -330,7 +338,6 @@ function Hygiene({ shelves, onDone }: {
       {groups.map(([state, items]) => {
             const shown = open.includes(state);
             const { title, note, audio } = SHELF_STATES[state];
-            const extras = items.filter((shelf) => shelf.files.some((file) => file.lidarr_extra)).length;
             return (<div className="card" key={state}>
             <button className="hyg-head" aria-expanded={shown} onClick={() => {
                     if (shown) {
@@ -368,11 +375,6 @@ function Hygiene({ shelves, onDone }: {
                         }} onDone={onDone}/>))}
                   </tbody>
                 </table>
-                
-                {extras > 0 && (<p className="hyg-foot mono">
-                    Underlined names are files Lidarr manages itself — it moves them along
-                    with the music. Setting them aside works, but Lidarr may put them back.
-                  </p>)}
               </>)}
           </div>);
         })}
@@ -434,10 +436,10 @@ function UnreadableRow({ file, moment, picked, onPicked, onDone, }: {
         {file.kind === 'file' && !file.can_set_aside && (<span className="cell-owned" title={OWNED_BY_LIDARR}>
             Lidarr owns it
           </span>)}
-        {file.kind === 'file' && file.can_set_aside && confirmando && (<ConfirmPanel warning="It is deleted for good: the recycle bin is off." confirmLabel="Delete" onCancel={() => setConfirmando(false)} onConfirm={() => void borrar()}/>)}
+        {file.kind === 'file' && file.can_set_aside && confirmando && (<ConfirmPanel warning={`It is deleted ${FOR_GOOD_BIN_OFF}.`} confirmLabel="Delete" onCancel={() => setConfirmando(false)} onConfirm={() => void borrar()}/>)}
         {file.kind === 'file' && file.can_set_aside && !confirmando && (<button className="th-action" disabled={busy} title={papelera
                 ? 'Moves it to the recycle bin, with its original path. Nothing is deleted.'
-                : 'Deletes it for good: the recycle bin is off.'} onClick={() => (papelera ? void borrar() : setConfirmando(true))}>
+                : `Deletes it ${FOR_GOOD_BIN_OFF}.`} onClick={() => (papelera ? void borrar() : setConfirmando(true))}>
             {papelera ? 'Set aside' : 'Delete…'}
           </button>)}
         <button className="th-action" disabled={busy} onClick={() => run(async () => {
@@ -518,11 +520,7 @@ export function Problems() {
     useEffect(() => setResultado(null), [group]);
     if (!problems.data)
         return <Placeholder query={problems} empty=""/>;
-    const { unreadable, invalid_lrc: invalid, duplicates } = problems.data;
-    const hygiene = problems.data.hygiene ?? [];
-    const unused = problems.data.unused_lyrics ?? [];
-    const scattered = problems.data.scattered ?? [];
-    const length = problems.data.length_unreadable ?? [];
+    const { unreadable, invalid_lrc: invalid, duplicates, hygiene, unused_lyrics: unused, scattered, length_unreadable: length, } = problems.data;
     const counts: Record<Group, number> = {
         unreadable: unreadable.length,
         length: length.length,
@@ -561,7 +559,7 @@ export function Problems() {
       {shown === 'length' && (<>
           <div className="section-head">
             <span className="section-title">Length unreadable</span>
-            <span className="section-note mono">{length.length} files</span>
+            <span className="section-note mono">{countOf(length.length, 'file')}</span>
           </div>
           <div className="note">
             The length of these files could not be read, so{' '}
@@ -591,7 +589,7 @@ export function Problems() {
           <div className="section-head">
             <span className="section-title">Could not be read</span>
             <span className="section-note mono">
-              {unreadable.length} files · nothing was assumed about them
+              {countOf(unreadable.length, 'file')} · nothing was assumed about them
             </span>
           </div>
 
@@ -628,8 +626,8 @@ export function Problems() {
           <div className="section-head">
             <span className="section-title">The same audio in more than one place</span>
             <span className="section-note mono">
-              {duplicates.length} recordings ·{' '}
-              {duplicates.reduce((count, group) => count + group.copies.length, 0)} files
+              {countOf(duplicates.length, 'recording')} ·{' '}
+              {countOf(duplicates.reduce((count, group) => count + group.copies.length, 0), 'file')}
             </span>
           </div>
 
@@ -650,7 +648,7 @@ export function Problems() {
           <div className="section-head">
             <span className="section-title">Lyrics that failed validation</span>
             <span className="section-note mono">
-              {invalid.length} files · flagged, never deleted
+              {countOf(invalid.length, 'file')} · flagged, never deleted
             </span>
           </div>
 
@@ -660,7 +658,7 @@ export function Problems() {
             then keep the file's, use Lydarr's or search again —{' '}
             {papelera
                 ? 'whatever you choose, the file on disk is only ever replaced by way of the recycle bin in My Own Collection, where the previous one stays until you decide.'
-                : 'whatever you choose replaces the file on disk for good: the recycle bin is off.'}
+                : `whatever you choose replaces the file on disk ${FOR_GOOD_BIN_OFF}.`}
           </div>
 
           
@@ -686,7 +684,7 @@ export function Problems() {
           <div className="section-head">
             <span className="section-title">Lyric files Lydarr does not use</span>
             <span className="section-note mono">
-              {unused.length} files · nothing was touched
+              {countOf(unused.length, 'file')} · nothing was touched
             </span>
           </div>
 
@@ -720,7 +718,7 @@ export function Problems() {
           <div className="section-head">
             <span className="section-title">Albums split across folders</span>
             <span className="section-note mono">
-              {scattered.length} albums · nothing here was moved by Lydarr
+              {countOf(scattered.length, 'album')} · nothing here was moved by Lydarr
             </span>
           </div>
 
@@ -775,7 +773,7 @@ export function Problems() {
           </div>
         </>)}
 
-      {shown === 'hygiene' && (<Hygiene shelves={hygiene} onDone={() => problems.reload()}/>)}
+      {shown === 'hygiene' && (<Hygiene shelves={hygiene} keptByLidarr={problems.data.hygiene_kept_by_lidarr} keptByName={problems.data.hygiene_kept_by_name} onDone={() => problems.reload()}/>)}
     </>);
 }
 const MINE_TEXT: Record<string, string> = {
@@ -804,8 +802,8 @@ function DuplicateGroup({ group, onDone }: {
             : ''}
         </span>
         <span className="dup-count mono">
-          {group.copies.length} copies
-          {group.extra > 0 ? ` · ${group.extra} spare` : ''}
+          {countOf(group.copies.length, 'copy', 'copies')}
+          {group.extra > 0 ? ` · ${formatCount(group.extra)} spare` : ''}
         </span>
       </div>
 
@@ -862,9 +860,9 @@ function DuplicateCopy({ copy, onDone }: {
       </div>
       
       {copy.spare && (<span className="dup-act">
-          {copy.can_set_aside && confirmando ? (<ConfirmPanel warning="It is deleted for good: the recycle bin is off." confirmLabel="Delete" onCancel={() => setConfirmando(false)} onConfirm={() => void borrar()}/>) : copy.can_set_aside ? (<button className="th-action" disabled={busy} title={papelera
+          {copy.can_set_aside && confirmando ? (<ConfirmPanel warning={`It is deleted ${FOR_GOOD_BIN_OFF}.`} confirmLabel="Delete" onCancel={() => setConfirmando(false)} onConfirm={() => void borrar()}/>) : copy.can_set_aside ? (<button className="th-action" disabled={busy} title={papelera
                     ? 'Moves it to the recycle bin in My Own Collection, with its original path. Nothing is deleted, and Lidarr is not touched.'
-                    : 'Deletes it for good: the recycle bin is off. Lidarr is not touched.'} onClick={() => (papelera ? void borrar() : setConfirmando(true))}>
+                    : `Deletes it ${FOR_GOOD_BIN_OFF}. Lidarr is not touched.`} onClick={() => (papelera ? void borrar() : setConfirmando(true))}>
               {papelera ? 'Set aside' : 'Delete…'}
             </button>) : (<span className="cell-owned" title="Lidarr has this file in its catalogue, so it is Lidarr's to move. Delete it there and let Lidarr re-import.">
               Lidarr has it
@@ -885,7 +883,7 @@ function InvalidRow({ file, onDone, onResult, }: {
       {comparing && (<td style={{ display: 'contents' }}>
           <LrcCompare fileId={file.id} onClose={() => setComparing(false)} onDecided={(decision, respuesta) => {
                 setComparing(false);
-                onResult(decisionResult(decision, respuesta, papelera));
+                onResult(decisionResult(decision, respuesta, papelera, '.lrc'));
                 onDone();
             }}/>
         </td>)}
@@ -907,14 +905,14 @@ function InvalidRow({ file, onDone, onResult, }: {
 }
 function unusedText(file: UnusedLyric): string {
     if (file.kind === 'not_captured' && file.issues?.includes('differs_from_lydarr'))
-        return file.has_lydarr_lyric === false
+        return !file.has_lydarr_lyric
             ? 'This file has a lyric, and Lydarr has none for this song. Compare them to choose which one stays.'
             : "This file says something different from Lydarr's lyric for this song. Compare them to choose which one stays.";
     if (file.kind === 'not_captured')
         return `Your edit was not kept as your lyric: ${(file.issues ?? []).map(issueText).join(' · ')}.`;
     if (file.lydarr_says_instrumental)
         return "LRCLIB says it's instrumental, but there is a lyric file next to it. Use it as yours, or keep it.";
-    if (file.has_lydarr_lyric === false)
+    if (!file.has_lydarr_lyric)
         return 'Lydarr has no lyric for this file, and this .txt next to it may be one. Use it as yours, or keep it.';
     return file.blocks_lyric
         ? 'Lydarr does not know this .txt, so its plain lyric is not written over it.'
@@ -954,13 +952,13 @@ function UnusedRow({ file, onDone, onResult, }: {
                 : `The .txt ${wentAway(papelera)}${file.blocks_lyric ? ", and Lydarr's lyric took its place" : ''}.`);
         onDone();
     }, `${decision}:${file.id}`);
-    const sinLetra = file.kind === 'foreign_txt' && file.has_lydarr_lyric === false;
+    const sinLetra = file.kind === 'foreign_txt' && !file.has_lydarr_lyric;
     const detalle = unusedText(file);
     return (<tr className="table-row">
       {comparing && (<td style={{ display: 'contents' }}>
           <LrcCompare fileId={file.id} onClose={() => setComparing(false)} onDecided={(decision, respuesta) => {
                 setComparing(false);
-                onResult(decisionResult(decision, respuesta, papelera));
+                onResult(decisionResult(decision, respuesta, papelera, extensionOf(file.lyric_path)));
                 onDone();
             }}/>
         </td>)}
@@ -974,7 +972,7 @@ function UnusedRow({ file, onDone, onResult, }: {
         {file.kind === 'not_captured' && (<button className="th-action" title="Puts your edit next to the audio tags and Lydarr's lyric, so you can decide which one stays." onClick={() => setComparing(true)}>
             Compare…
           </button>)}
-        {file.kind === 'foreign_txt' && confirmando && (<ConfirmPanel warning="The .txt is deleted for good: the recycle bin is off." confirmLabel="Replace" onCancel={() => setConfirmando(false)} onConfirm={() => void decidir('replace')}/>)}
+        {file.kind === 'foreign_txt' && confirmando && (<ConfirmPanel warning={`The .txt is deleted ${FOR_GOOD_BIN_OFF}.`} confirmLabel="Replace" onCancel={() => setConfirmando(false)} onConfirm={() => void decidir('replace')}/>)}
         {sinLetra && aviso && (<ConfirmPanel warning={aviso} confirmLabel="Use it anyway" onCancel={() => setAviso(null)} onConfirm={() => void decidir('use', true)}/>)}
         {sinLetra && !aviso && (<>
             <button className="th-action" disabled={busy} title="Keeps it as your lyric, after checking it fits this audio. Lydarr does not replace it on its own." onClick={() => void decidir('use')}>

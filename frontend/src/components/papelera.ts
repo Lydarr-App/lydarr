@@ -1,4 +1,5 @@
-import { formatCount } from '../services/cifras';
+import { countOf } from '../services/cifras';
+export const FOR_GOOD_BIN_OFF = 'for good: the recycle bin is off';
 export function goesAway(papelera: boolean): string {
     return papelera ? 'goes to the recycle bin' : 'is deleted for good';
 }
@@ -18,8 +19,8 @@ export function turnOffWarning(estado: {
     if (!files && !folders)
         return `${desdeAhora} The recycle bin is empty.`;
     const partes = [
-        files ? `${formatCount(files)} file${files === 1 ? '' : 's'}` : '',
-        folders ? `${formatCount(folders)} folder${folders === 1 ? '' : 's'}` : '',
+        files ? countOf(files, 'file') : '',
+        folders ? countOf(folders, 'folder') : '',
     ].filter(Boolean);
     const verbo = files + folders === 1 ? 'is' : 'are';
     const donde = estado.bins?.length ? ` (${estado.bins.join(', ')})` : '';

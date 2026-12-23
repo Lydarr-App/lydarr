@@ -1,4 +1,5 @@
 import { settingLabel } from './settings/definicion.ts';
+import { countOf, formatCount } from '../services/cifras.ts';
 import { enTabla } from '../services/tabla.ts';
 interface MessagePresentation {
     title: string;
@@ -39,7 +40,7 @@ const PRESENTATION: Record<string, MessagePresentation> = {
     },
     library_root_unavailable: {
         title: 'The library root is unavailable',
-        action: { label: 'Library settings', segments: ['settings', 'library'] },
+        action: { label: 'Lidarr settings', segments: ['settings', 'lidarr'] },
     },
     lidarr_invalid_api_key: {
         title: 'Lidarr rejected the API key',
@@ -51,7 +52,7 @@ const PRESENTATION: Record<string, MessagePresentation> = {
     },
     lidarr_catalog_shrunk: {
         title: 'Lidarr is reporting much less than Lydarr has',
-        action: { label: 'Library settings', segments: ['settings', 'library'] },
+        action: { label: 'Lidarr settings', segments: ['settings', 'lidarr'] },
     },
     lidarr_sync_incomplete: {
         title: 'The last sync did not finish',
@@ -103,7 +104,22 @@ const PRESENTATION: Record<string, MessagePresentation> = {
     },
     backup_database_damaged: {
         title: 'The database is damaged, so it was not backed up',
-        action: { label: 'About', segments: ['about'] },
+        action: { label: 'Backup', segments: ['backup'] },
+    },
+    backup_restored: {
+        title: 'The database was restored from a backup',
+        action: { label: 'Backup', segments: ['backup'] },
+        text: (detail) => typeof detail.backup === 'string'
+            ? `Lydarr started with the database from ${detail.backup}.` +
+                (typeof detail.previous === 'string' && detail.previous
+                    ? ` The one it replaced is kept as ${detail.previous}.`
+                    : '')
+            : 'Lydarr started with the database from a backup.',
+    },
+    backup_restore_failed: {
+        title: 'The backup could not be restored',
+        action: { label: 'Backup', segments: ['backup'] },
+        text: (detail) => `Nothing changed: Lydarr kept the database it had. ${typeof detail.error === 'string' ? detail.error : ''}`.trim(),
     },
     update_available: {
         title: 'A newer version is available',
@@ -122,9 +138,9 @@ const PRESENTATION: Record<string, MessagePresentation> = {
             const nombrados = Array.isArray(detail.files) ? detail.files.map(String) : [];
             const resto = total - nombrados.length;
             return [
-                `${total === 1 ? 'A file is' : `${total} files are`} no longer where Lydarr last saw ` +
+                `${total === 1 ? 'A file is' : `${countOf(total, 'file')} are`} no longer where Lydarr last saw ` +
                     `${total === 1 ? 'it' : 'them'}. Lydarr keeps ${total === 1 ? 'its' : 'their'} lyric ` +
-                    `files until ${escaneos} complete scans confirm it, in case a drive was only ` +
+                    `files until ${countOf(escaneos, 'complete scan')} confirm it, in case a drive was only ` +
                     `disconnected. If you moved or deleted ${total === 1 ? 'it' : 'them'}, there is ` +
                     'nothing to do: a moved file ' +
                     'keeps its lyric where it is now, and a library scan from Tasks confirms it sooner.',
@@ -132,11 +148,11 @@ const PRESENTATION: Record<string, MessagePresentation> = {
                     ? 'The library scan does not run on its own, so this waits until you run it from Tasks.'
                     : '',
                 fuera > 0
-                    ? `${fuera === 1 ? 'One of them sits' : `${fuera} of them sit`} under a root folder ` +
+                    ? `${fuera === 1 ? 'One of them sits' : `${formatCount(fuera)} of them sit`} under a root folder ` +
                         'Lydarr cannot reach, so no scan will confirm it until that folder is declared again.'
                     : '',
                 nombrados.length
-                    ? `Missing: ${nombrados.join(', ')}${resto > 0 ? `, and ${resto} more` : ''}.`
+                    ? `Missing: ${nombrados.join(', ')}${resto > 0 ? `, and ${formatCount(resto)} more` : ''}.`
                     : '',
             ]
                 .filter(Boolean)
@@ -196,6 +212,12 @@ const PRESENTATION: Record<string, MessagePresentation> = {
         title: 'A setting that controls who can get in could not be read',
         action: { label: 'Security settings', segments: ['settings', 'general'] },
     },
+    database_newer_than_app: {
+        title: 'This database was already used by a newer version of Lydarr',
+        text: (detail) => `The database ran Lydarr ${String(detail.database)}; this is ${String(detail.app)}. ` +
+            'Go back to that version: an older one may not read the database correctly.',
+        action: { label: 'About', segments: ['about'] },
+    },
     lrclib_servers_fell_back: {
         title: 'The LRCLIB servers could not be used as saved; asking lrclib.net meanwhile',
         action: { label: 'Matching settings', segments: ['settings', 'matching'] },
@@ -223,15 +245,43 @@ const PRESENTATION: Record<string, MessagePresentation> = {
     },
     library_roots_skipped: {
         title: 'Some of your root folders could not be read',
-        action: { label: 'Library settings', segments: ['settings', 'library'] },
+        action: { label: 'Lidarr settings', segments: ['settings', 'lidarr'] },
     },
     library_roots_discarded: {
         title: 'Lydarr is ignoring some of your root folders',
-        action: { label: 'Library settings', segments: ['settings', 'library'] },
+        action: { label: 'Lidarr settings', segments: ['settings', 'lidarr'] },
+    },
+    library_root_mapping_removed: {
+        title: 'Lydarr removed a root folder mapping it could not use',
+        action: { label: 'Lidarr settings', segments: ['settings', 'lidarr'] },
+        text: (detail) => {
+            const pares = Array.isArray(detail.mappings) ? detail.mappings : [];
+            const lineas = pares.map((par: Record<string, unknown>) => {
+                const lidarr = String(par.lidarr ?? '');
+                const local = String(par.local ?? '');
+                const motivo = String(par.reason ?? '');
+                return `${lidarr} → ${local}${motivo ? `: ${motivo}` : ''}`;
+            });
+            return ((lineas.length ? `${lineas.join('; ')}. ` : '') +
+                'If you still need it, add it again in Lidarr settings.');
+        },
     },
     audio_formats_not_catalogued: {
         title: 'Lidarr manages files in a format Lydarr is not cataloguing',
         action: { label: 'Library settings', segments: ['settings', 'library'] },
+    },
+    foreign_recycle_bin: {
+        title: 'There is a Lydarr recycle bin this installation is not using',
+        action: { label: 'Library settings', segments: ['settings', 'library'] },
+        text: (detail) => {
+            const carpetas = Array.isArray(detail.folders) ? detail.folders.map(String) : [];
+            const resto = (Number(detail.count) || carpetas.length) - carpetas.length;
+            const donde = (carpetas.length ? carpetas.join(', ') : 'it') +
+                (resto > 0 ? ` and ${resto} more` : '');
+            return (`Lydarr skips ${donde}: another installation left it there, or it is this ` +
+                'one under an earlier name. Lydarr only empties what it set aside itself. If ' +
+                'you do not need what is inside, delete the folder.');
+        },
     },
     lidarr_setup_incomplete: {
         title: 'Your Lidarr is set up in a way that will cost you later',
@@ -243,15 +293,15 @@ const PRESENTATION: Record<string, MessagePresentation> = {
     },
     lidarr_root_folder_unresolved: {
         title: 'Lydarr cannot find one of your root folders',
-        action: { label: 'Library settings', segments: ['settings', 'library'] },
+        action: { label: 'Lidarr settings', segments: ['settings', 'lidarr'] },
     },
     lidarr_root_folders_empty: {
         title: 'Lidarr reported no root folders, and Lydarr knows of some',
-        action: { label: 'Library settings', segments: ['settings', 'library'] },
+        action: { label: 'Lidarr settings', segments: ['settings', 'lidarr'] },
     },
     lidarr_no_root_folders: {
         title: 'Lidarr has no root folders configured',
-        action: { label: 'Library settings', segments: ['settings', 'library'] },
+        action: { label: 'Lidarr settings', segments: ['settings', 'lidarr'] },
     },
     own_folder_overlaps_lidarr: {
         title: 'One of your own folders overlaps a Lidarr root folder',

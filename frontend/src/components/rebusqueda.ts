@@ -1,5 +1,5 @@
 import { goAway, goesAway } from './papelera';
-import { formatCount } from '../services/cifras';
+import { countOf } from '../services/cifras';
 export type SearchAgain = Record<string, unknown>;
 const n = (r: SearchAgain, k: string) => (typeof r[k] === 'number' ? (r[k] as number) : 0);
 export function needsPermission(r: SearchAgain): boolean {
@@ -25,7 +25,7 @@ export function permissionText(r: SearchAgain, papelera: boolean): string {
     const base = `This lyric is yours, so Lydarr did not search over it. Replace it with what LRCLIB has? Yours ${goesAway(papelera)}.`;
     if (otros === 0)
         return base;
-    const archivos = otros === 1 ? '1 other file' : `${otros} other files`;
+    const archivos = countOf(otros, 'other file');
     const suyos = papelera ? 'theirs to the recycle bin as well' : 'theirs deleted for good as well';
     return `${base} It is also the lyric of ${archivos} of this song, which will be rewritten too, ${suyos}.`;
 }
@@ -38,7 +38,7 @@ export interface ResearchPreview {
     with_synced_lyrics: number;
     shared_with: number;
 }
-const archivos = (n: number) => (n === 1 ? '1 file' : `${formatCount(n)} files`);
+const archivos = (n: number) => countOf(n, 'file');
 export function researchText(p: ResearchPreview, name: string, papelera: boolean): string {
     const partes = [`Lydarr asks LRCLIB again for the ${archivos(p.total)} of ${name}.`];
     if (p.with_fetched_lyrics > 0)

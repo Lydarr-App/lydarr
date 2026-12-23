@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState } from 'react';
 import { api } from '../api/client';
 import { useQuery } from '../api/hooks';
 import { Checkbox } from '../components/Checkbox';
@@ -6,7 +6,8 @@ import { Placeholder } from '../components/Placeholder';
 import { useMoment } from '../hooks/useMoment';
 import { href } from '../router';
 import { errorText, useAction } from '../hooks/useAction';
-import { useEscape, useFocusTrap } from '../hooks/useVeil';
+import { Modal } from '../components/Modal';
+import { countOf } from '../services/cifras';
 interface EmptyFolderItem {
     id: number;
     path: string;
@@ -109,7 +110,7 @@ export function EmptyFolders() {
           <div className="section-head">
             <span className="section-title">Folders with nothing in them</span>
             <span className="section-note mono">
-              {total} folder{total === 1 ? '' : 's'}
+              {countOf(total, 'folder')}
               {chosen.size > 0 ? ` · ${chosen.size} selected` : ''} · nothing is deleted
               without asking
             </span>
@@ -175,44 +176,39 @@ function RemoveAllVeil({ total, busy, onAll, onAlways, onClose, }: {
     onAlways: () => void;
     onClose: () => void;
 }) {
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
-    useEscape(onClose);
-    return (<div className="veil" onClick={onClose} role="dialog" aria-label="Remove all empty folders">
-      <div ref={caja} className="run-card" onClick={(evento) => evento.stopPropagation()}>
-        <div className="run-head">
-          <span className="run-title">Remove all {total} empty folders?</span>
-          <button className="run-close" type="button" onClick={onClose} aria-label="Close">
-            ×
-          </button>
-        </div>
-
-        <p className="view-note">
-          Each one is removed with <code>rmdir</code>, so any folder that is not empty
-          any more is refused and stays on the list. Nothing inside a folder can be
-          lost this way.
-        </p>
-
-        <div className="table-actions">
-          <button className="btn" disabled={busy !== null} onClick={onAll}>
-            {busy === 'all' ? 'Removing…' : 'Remove all'}
-          </button>
-          
-          <button className="btn btn-danger" disabled={busy !== null} onClick={onAlways}>
-            {busy === 'always' ? 'Removing…' : 'Always remove them'}
-          </button>
-          <button className="btn" onClick={onClose}>
-            Cancel
-          </button>
-        </div>
-
-        <p className="view-note cell-dim">
-          <strong>Always</strong> turns on <em>Remove empty folders on scan</em>, so
-          every scan from now on removes them without asking. You can turn it off in{' '}
-          <a href={href('settings', 'library')}>Settings › Library</a>.
-          <br />
-          Cancel changes nothing — the folders stay on the list.
-        </p>
+    return (<Modal onClose={onClose} className="run-card" label="Remove all empty folders">
+      <div className="run-head">
+        <span className="run-title">Remove all {total} empty folders?</span>
+        <button className="run-close" type="button" onClick={onClose} aria-label="Close">
+          ×
+        </button>
       </div>
-    </div>);
+
+      <p className="view-note">
+        Each one is removed with <code>rmdir</code>, so any folder that is not empty
+        any more is refused and stays on the list. Nothing inside a folder can be
+        lost this way.
+      </p>
+
+      <div className="table-actions">
+        <button className="btn" disabled={busy !== null} onClick={onAll}>
+          {busy === 'all' ? 'Removing…' : 'Remove all'}
+        </button>
+        
+        <button className="btn btn-danger" disabled={busy !== null} onClick={onAlways}>
+          {busy === 'always' ? 'Removing…' : 'Always remove them'}
+        </button>
+        <button className="btn" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+
+      <p className="view-note cell-dim">
+        <strong>Always</strong> turns on <em>Remove empty folders on scan</em>, so
+        every scan from now on removes them without asking. You can turn it off in{' '}
+        <a href={href('settings', 'library')}>Settings › Library</a>.
+        <br />
+        Cancel changes nothing — the folders stay on the list.
+      </p>
+    </Modal>);
 }

@@ -13,6 +13,7 @@ import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { ErrorPanel } from '../../components/ErrorPanel';
 import { RestartAction } from '../../components/RestartAction';
 import { useAction } from '../../hooks/useAction';
+import { applyAccent } from '../../hooks/useAccent';
 import { useAjustes } from '../../hooks/useAjustes';
 import { useFormulario } from '../../hooks/useFormulario';
 import { conPendientes, DESTINOS, PROPIAS, conDestino, destinosDelBorrador, guardarBorrador, } from '../../services/borrador';
@@ -44,12 +45,17 @@ export function SettingsView({ page }: {
     const current = form.valores as Settings & Record<string, unknown>;
     const destinos = useMemo(() => destinosDelBorrador(draft), [draft]);
     useEffect(() => {
-        const accent = current.accent;
-        if (accent === 'coral' || accent === 'turquoise') {
-            document.documentElement.dataset.accent = accent;
-        }
+        applyAccent(current.accent);
     }, [current.accent]);
     const { cambio, descartar, guardadas } = form;
+    const { sembrar } = form;
+    useEffect(() => {
+        if (!stored || page !== 'library')
+            return;
+        const fuera = stored.audio_extensions_ignored;
+        if (Array.isArray(fuera) && fuera.length > 0)
+            sembrar('audio_extensions', stored.audio_extensions);
+    }, [stored, page, sembrar]);
     const change = useCallback((key: string, value: unknown) => {
         cambio(key, value);
         setSaved(false);
@@ -60,9 +66,7 @@ export function SettingsView({ page }: {
         setGuardados((anterior) => anterior + 1);
         setSaved(false);
         clear();
-        const accent = stored?.accent;
-        if (accent)
-            document.documentElement.dataset.accent = accent;
+        applyAccent(stored?.accent);
     }, [stored?.accent, clear, descartar]);
     const save = useCallback(async () => {
         const nuevo = draft.embedded_lyrics;
@@ -73,8 +77,7 @@ export function SettingsView({ page }: {
             await guardarBorrador(draft, (ajustes) => guardadas((k) => k in ajustes));
             if (pregunta)
                 setIncrustada(pregunta);
-            if (draft.accent)
-                localStorage.setItem('lydarr.accent', String(draft.accent));
+            applyAccent(draft.accent, true);
             releyendo.current = stored;
             guardadas(() => true);
             setPendientes(null);

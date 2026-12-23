@@ -26,6 +26,9 @@ export function useFormulario({ guardados, releer, }: {
             return siguiente;
         });
     }, [guardados]);
+    const sembrar = useCallback((clave: string, valor: unknown) => {
+        setBorrador((anterior) => (clave in anterior ? anterior : { ...anterior, [clave]: valor }));
+    }, []);
     const guardadas = useCallback((cuales: (clave: string) => boolean) => {
         setMandado((anterior) => ({
             ...(anterior ?? {}),
@@ -48,6 +51,7 @@ export function useFormulario({ guardados, releer, }: {
         valores: { ...(guardados ?? {}), ...borrador } as Valores,
         dirty: Object.keys(borrador).length > 0,
         cambio,
+        sembrar,
         guardadas,
         descartar,
     };

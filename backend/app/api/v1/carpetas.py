@@ -4,10 +4,15 @@ import os
 from pathlib import Path
 from typing import Annotated, Any
 from fastapi import APIRouter, Body, HTTPException, status
+from app.api.deps import presence_or_409
 from app.core.registro import get_logger
 from app.services import presencia
 from app.services.descartes import collection_root
-from app.services.rutas import PathValidationError, validate_within_root
+from app.services.rutas import (
+    PathValidationError,
+    own_folder_offerable,
+    validate_within_root,
+)
 
 router = APIRouter(prefix="/folders", tags=["folders"])
 log = get_logger("Browser")
@@ -28,11 +33,11 @@ def _library_root() -> Path:
 async def browse(path: str | None = None, scope: str = "library") -> dict[str, Any]:
     if scope == "system":
         return await _browse_system(path)
+    if scope == "own":
+        return await _browse_own()
     root = _library_root()
-    target = _resolve(path, root)
-    hay = presencia.presence(target)
-    if hay is presencia.Presence.UNKNOWN:
-        raise HTTPException(status.HTTP_409_CONFLICT, "That folder cannot be read")
+    target = await asyncio.to_thread(_resolve, path, root)
+    hay = await asyncio.to_thread(presence_or_409, target, "That folder cannot be read")
     if hay is not presencia.Presence.DIR:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That folder does not exist")
     entries, truncated = await asyncio.to_thread(_list_folders, target)
@@ -59,14 +64,14 @@ async def _browse_system(path: str | None) -> dict[str, Any]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid path")
     try:
         target = await asyncio.to_thread(lambda: Path(path).resolve())
-        hay = await asyncio.to_thread(presencia.presence, target)
+        hay = await asyncio.to_thread(
+            presence_or_409, target, "That folder cannot be read"
+        )
     except OSError as error:
         log.warning("Could not reach %r while browsing: %r", path, str(error))
         raise HTTPException(
             status.HTTP_404_NOT_FOUND, "That folder does not exist"
         ) from error
-    if hay is presencia.Presence.UNKNOWN:
-        raise HTTPException(status.HTTP_409_CONFLICT, "That folder cannot be read")
     if hay is not presencia.Presence.DIR:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That folder does not exist")
     entries, truncated = await asyncio.to_thread(_list_folders, target)
@@ -79,7 +84,29 @@ async def _browse_system(path: str | None) -> dict[str, Any]:
     }
 
 
+async def _browse_own() -> dict[str, Any]:
+
+    def libres() -> list[dict[str, Any]]:
+        return [m for m in _mounts() if own_folder_offerable(m["path"])]
+
+    return {
+        "root": "/",
+        "path": "/",
+        "parent": None,
+        "truncated": False,
+        "items": await asyncio.to_thread(libres),
+    }
+
+
 def _mount_points() -> list[dict[str, Any]]:
+    vistos = _mounts()
+    if vistos:
+        return vistos
+    raiz, _ = _list_folders(Path("/"))
+    return [{"name": item["path"], "path": item["path"]} for item in raiz]
+
+
+def _mounts() -> list[dict[str, Any]]:
     ignorados = {
         "proc",
         "sysfs",
@@ -123,23 +150,20 @@ def _mount_points() -> list[dict[str, Any]]:
                     continue
                 vistos.append({"name": punto, "path": punto})
     except OSError:
-        log.warning("Could not read /proc/mounts; falling back to listing /")
-    if vistos:
-        return vistos
-    raiz, _ = _list_folders(Path("/"))
-    return [{"name": item["path"], "path": item["path"]} for item in raiz]
+        log.warning("Could not read /proc/mounts")
+    return vistos
 
 
 @router.post("", summary="Create a subfolder in the library")
 async def create(payload: Annotated[dict[str, str], Body()]) -> dict[str, Any]:
     root = _library_root()
-    parent = _resolve(payload.get("path"), root)
+    parent = await asyncio.to_thread(_resolve, payload.get("path"), root)
     name = (payload.get("name") or "").strip()
     if not name or name in {".", ".."} or "/" in name or ("\\" in name):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid folder name")
     target = parent / name
     try:
-        validate_within_root(target, root=root)
+        await asyncio.to_thread(validate_within_root, target, root=root)
     except PathValidationError as error:
         log.error("Refusing to create a folder outside the library: %r", str(error))
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error

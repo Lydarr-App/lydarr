@@ -10,10 +10,10 @@ import { useReloadWhenDone } from '../../hooks/useReloadWhenDone';
 import { COVERAGE_LOCKS } from '../../hooks/useRunningTasks';
 import { href } from '../../router';
 import { coincide, palabras } from '../../services/filtro';
-import { enTabla } from '../../services/tabla';
+import { statusLabel } from '../../components/StatusChip';
 import { Mejoras } from './Mejoras';
 import { corto, MEJORAS_RECIENTES, periodo, RANGOS, TODO, trazar } from './serie';
-import { formatCount } from '../../services/cifras';
+import { countOf, formatCount } from '../../services/cifras';
 const f = (n: number) => formatCount(n);
 const D = (c: string) => `color-mix(in oklch, ${c} 68%, var(--bg-panel))`;
 const COLOR = {
@@ -25,6 +25,7 @@ const COLOR = {
 };
 export interface WorldLyrics {
     files_total: number;
+    pct: number;
     breakdown: {
         synced: number;
         plain: number;
@@ -66,6 +67,7 @@ export interface ArtistRow {
     instrumental: number;
     never_searched: number;
     not_found: number;
+    coverage_pct: number;
 }
 interface ReleaseType {
     release_type: string;
@@ -124,7 +126,7 @@ export function Lyrics({ total, byWorld, ownSearch, freshness, onNeedsYou, }: {
           </div>
           <div className="cov-worlds" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))' }}>
             <TarjetaDeMundo nombre="LIDARR" color="var(--cov-lidarr)" tono="is-lidarr" w={lidarr} fuente={fuente}/>
-            <TarjetaDeMundo nombre="YOUR OWN COLLECTION" color="var(--cov-own)" tono="is-own" w={propia} fuente={fuente} insignia={<span className={`cov-badge${ownSearch ? ' is-on' : ''}`} title="From Settings › Library">
+            <TarjetaDeMundo nombre="YOUR OWN COLLECTION" color="var(--cov-own)" tono="is-own" w={propia} fuente={fuente} insignia={<span className={`cov-badge${ownSearch ? ' is-on' : ''}`} title="From Settings › Matching">
                   {ownSearch ? 'AUTOMATIC SEARCH ON' : 'AUTOMATIC SEARCH OFF'}
                 </span>}/>
           </div>
@@ -137,7 +139,7 @@ export function Lyrics({ total, byWorld, ownSearch, freshness, onNeedsYou, }: {
         <section className="pan-section quaver">
           <div className="pan-section-head">
             <span className="pan-section-title">By release type</span>
-            <span className="pan-section-note">.lrc written, of the tracks on your disk</span>
+            <span className="pan-section-note">lyric files written, of the tracks on your disk</span>
           </div>
           <div className="cov-body">
             <FractionRows rows={[
@@ -146,14 +148,14 @@ export function Lyrics({ total, byWorld, ownSearch, freshness, onNeedsYou, }: {
                 n: t.sound,
                 of: t.files,
                 bg: 'var(--cov-lidarr)',
-                title: `${f(t.sound)} .lrc of ${f(t.files)} tracks`,
+                title: `${countOf(t.sound, 'lyric file')} of ${countOf(t.files, 'track')}`,
             })),
             {
                 label: 'Own collection',
                 n: propia.pipeline.sound,
                 of: propia.files_total,
                 bg: 'var(--cov-own)',
-                title: `${f(propia.pipeline.sound)} .lrc of ${f(propia.files_total)} tracks`,
+                title: `${countOf(propia.pipeline.sound, 'lyric file')} of ${countOf(propia.files_total, 'track')}`,
             },
         ]}/>
             <div className="pan-foot" style={{ marginTop: 0 }}>
@@ -212,7 +214,7 @@ function TarjetaDeMundo({ nombre, color, tono, w, fuente, insignia, }: {
       </div>
       <div className="cov-hero">
         <span className={`cov-world-n ${tono}`} title={fuente}>
-          {base ? `${((tiene / base) * 100).toFixed(1)}%` : '—'}
+          {base ? `${w.pct.toFixed(1)}%` : '—'}
         </span>
         <span className="cov-hero-label is-sm">of the tracks that can have a lyric have one</span>
       </div>
@@ -224,7 +226,7 @@ function TarjetaDeMundo({ nombre, color, tono, w, fuente, insignia, }: {
       <div className="cov-note">
         <span className="mono">{f(tiene)}</span> of <span className="mono">{f(base)}</span>
         {w.breakdown.instrumental > 0
-            ? `, leaving out ${f(w.breakdown.instrumental)} instrumental${w.breakdown.instrumental === 1 ? '' : 's'}.`
+            ? `, leaving out ${countOf(w.breakdown.instrumental, 'instrumental')}.`
             : '.'}
       </div>
     </div>);
@@ -244,7 +246,7 @@ function LoQueDevolvieron({ total }: {
     return (<section className="pan-section quaver">
       <div className="pan-section-head">
         <span className="pan-section-title">What the searches returned</span>
-        <span className="pan-section-note">{f(b.searched)} tracks searched at least once</span>
+        <span className="pan-section-note">{countOf(b.searched, 'track')} searched at least once</span>
       </div>
       <div className="cov-body">
         <BarRows rows={[...filas, ...(otros ? [{ label: 'other states', n: otros, bg: COLOR.other }] : [])]}/>
@@ -261,7 +263,7 @@ function DeDondeVinieron({ total }: {
     return (<section className="pan-section quaver">
       <div className="pan-section-head">
         <span className="pan-section-title">Where the lyrics came from</span>
-        <span className="pan-section-note">the {f(total.pipeline.sound)} .lrc written next to your files</span>
+        <span className="pan-section-note">the {countOf(total.pipeline.sound, 'lyric file')} written next to your files</span>
       </div>
       <div className="cov-body">
         <BarRows rows={[
@@ -286,10 +288,13 @@ function LosQueMasEsperan({ filas, esperan }: {
         b.never_searched - a.never_searched)
         .slice(0, EN_ESPERA);
     const suma = top.reduce((a, r) => a + r.never_searched, 0);
+    const uno = top.length === 1;
     return (<section className="pan-section quaver">
       <div className="pan-section-head">
         <span className="pan-section-title">Most waiting</span>
-        <span className="pan-section-note">the five artists with the largest share still waiting</span>
+        <span className="pan-section-note">
+          {uno ? 'the artist' : `the ${f(top.length)} artists`} with the largest share still waiting
+        </span>
       </div>
       <div className="cov-body">
         <FractionRows rows={top.map((r) => ({
@@ -299,10 +304,11 @@ function LosQueMasEsperan({ filas, esperan }: {
             bg: r.world === 'own' ? 'var(--cov-own)' : 'var(--cov-lidarr)',
             waiting: true,
             pct: true,
-            title: `${f(r.never_searched)} of ${f(r.files_total)} tracks waiting`,
+            title: `${f(r.never_searched)} of ${countOf(r.files_total, 'track')} waiting`,
         }))}/>
         <div className="pan-foot" style={{ marginTop: 0 }}>
-          {f(esperan)} tracks wait in total; these five hold {f(suma)} of them.
+          {countOf(esperan, 'track')} {esperan === 1 ? 'waits' : 'wait'} in total;{' '}
+          {uno ? 'this one holds' : `these ${f(top.length)} hold`} {f(suma)} of them.
         </div>
       </div>
     </section>);
@@ -327,7 +333,7 @@ function AlLargoDelTiempo() {
     return (<section className="pan-section quaver">
       <div className="pan-section-head">
         <span className="pan-section-title">Over time</span>
-        <span className="pan-section-note">.lrc on your disk, one snapshot a day</span>
+        <span className="pan-section-note">lyric files on your disk, one snapshot a day</span>
       </div>
       <div className="cov-body">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -344,7 +350,7 @@ function AlLargoDelTiempo() {
             {delta}
           </span>
         </div>
-        <svg className="cov-chart" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label={`.lrc on disk per daily snapshot, ${delta}`}>
+        <svg className="cov-chart" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label={`Lyric files on disk per daily snapshot, ${delta}`}>
           <path d={dibujo.area} fill="var(--cov-lidarr)" opacity=".14"/>
           <path d={dibujo.linea} fill="none" stroke="var(--cov-lidarr)" strokeWidth="1.6" strokeLinejoin="round" vectorEffect="non-scaling-stroke"/>
         </svg>
@@ -354,7 +360,7 @@ function AlLargoDelTiempo() {
             </span>))}
         </div>
         <div className="pan-foot" style={{ marginTop: 0 }}>
-          The total on each day, not what was written that day: it can drop if .lrc files
+          The total on each day, not what was written that day: it can drop if lyric files
           are removed. A day without a snapshot is joined across, not drawn as zero.
         </div>
       </div>
@@ -380,16 +386,6 @@ interface LyricUpgrades {
         when: string;
     }[];
 }
-const ESTADO: Record<string, string> = {
-    synced: 'Synced',
-    plain: 'Plain',
-    instrumental: 'Instrumental',
-    instrumental_confirmed: 'Instrumental',
-    possible_instrumental: 'Maybe instrumental',
-    not_found: 'Not found',
-    review: 'Review',
-    medley: 'Medley',
-};
 function Estado({ estado }: {
     estado: string;
 }) {
@@ -402,7 +398,7 @@ function Estado({ estado }: {
                 : COLOR.none;
     return (<span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
       <span style={{ width: 7, height: 7, borderRadius: 2, background: color }}/>
-      {enTabla(ESTADO, estado) ?? estado.replace(/_/g, ' ')}
+      {statusLabel(estado)}
     </span>);
 }
 function MejorasDeLetra() {
@@ -422,7 +418,7 @@ function MejorasDeLetra() {
             .filter(Boolean)
             .join(', ')
         : '';
-    return (<Mejoras titulo="Lyric upgrades" nota="tracks that got a lyric or a synced one, both worlds" dias={dias} onDias={setDias} cifra={m ? m.tracks_upgraded : null} etiqueta={m?.tracks_upgraded === 1 ? 'track upgraded' : 'tracks upgraded'} fuente="From the lyric changes Lydarr recorded" desglose={<>
+    return (<Mejoras titulo="Lyric upgrades" nota="tracks that got a lyric or a synced one, both worlds" dias={dias} onDias={setDias} cifra={m ? m.tracks_upgraded : null} etiqueta={`${m?.tracks_upgraded === 1 ? 'track' : 'tracks'} upgraded`} fuente="From the lyric changes Lydarr recorded" desglose={<>
           {partes.length > 0 && <span className="cov-note">· {partes.join(', ')}</span>}
           {bajaron && bajaron.tracks > 0 && (<span className="cov-note" style={{ color: 'var(--text-dimmest)' }} title={detalle}>
               · {f(bajaron.tracks)} went down
@@ -430,7 +426,7 @@ function MejorasDeLetra() {
         </>} filas={(m?.items ?? []).map((u) => ({
             key: `${u.lyrics_id}-${u.when}`,
             que: u.title,
-            quien: `${u.artist} · ${f(u.tracks)} ${u.tracks === 1 ? 'track' : 'tracks'}`,
+            quien: `${u.artist} · ${countOf(u.tracks, 'track')}`,
             de: <Estado estado={u.from}/>,
             a: <Estado estado={u.to}/>,
             cuando: u.when,
@@ -453,10 +449,6 @@ const COLUMNAS: {
     { key: 'nf', label: 'Not found', num: true },
     { key: 'wait', label: 'Waiting', num: true },
 ];
-function porcentaje(r: ArtistRow): number {
-    const base = r.files_total - r.instrumental;
-    return base > 0 ? (r.synced + r.plain) / base : 0;
-}
 function PorArtista({ filas, sueltos, onNeedsYou, }: {
     filas: ArtistRow[];
     sueltos: number;
@@ -473,7 +465,7 @@ function PorArtista({ filas, sueltos, onNeedsYou, }: {
         const valor: Record<Orden, (r: ArtistRow) => number | string> = {
             name: (r) => r.name.toLowerCase(),
             tracks: (r) => r.files_total,
-            pct: porcentaje,
+            pct: (r) => r.coverage_pct,
             nf: (r) => r.not_found,
             wait: (r) => r.never_searched,
         };
@@ -530,7 +522,7 @@ function PorArtista({ filas, sueltos, onNeedsYou, }: {
           </div>
           <span style={{ flex: 1 }}/>
           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-            {f(visibles.length)} artists
+            {countOf(visibles.length, 'artist')}
           </span>
         </div>
         <div className="cov-table-box">
@@ -569,7 +561,7 @@ function PorArtista({ filas, sueltos, onNeedsYou, }: {
           % with lyric leaves out instrumentals.
         </div>
         {sueltos > 0 && (<div className="cov-note">
-            {f(sueltos)} files in Lidarr's folders have no artist yet:{' '}
+            {countOf(sueltos, 'file')} in Lidarr's folders {sueltos === 1 ? 'has' : 'have'} no artist yet:{' '}
             <a href="#needs" onClick={(e) => (e.preventDefault(), onNeedsYou())}>
               Needs you →
             </a>
@@ -598,7 +590,7 @@ function FilaDeArtista({ r }: {
         </div>
       </td>
       <td className="mono cell-data is-key cell-num">
-        {r.files_total - r.instrumental > 0 ? `${Math.round(porcentaje(r) * 100)}%` : '—'}
+        {r.files_total - r.instrumental > 0 ? `${Math.round(r.coverage_pct)}%` : '—'}
       </td>
       <td className="mono cell-data cell-num" style={{ color: r.not_found ? 'var(--err-text)' : 'var(--text-dimmest)' }}>
         {f(r.not_found)}

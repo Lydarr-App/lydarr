@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import subprocess
+import threading
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -146,7 +147,9 @@ def probe_audio(path: str | os.PathLike[str]) -> ProbeResult:
         bitrate=_as_int(stream.get("bit_rate")) or _as_int(container.get("bit_rate")),
         sample_rate=_as_int(stream.get("sample_rate")),
         channels=_as_int(stream.get("channels")),
-        bit_depth=_as_int(stream.get("bits_per_raw_sample"))
+        bit_depth=1
+        if is_dsd(stream.get("codec_name"))
+        else _as_int(stream.get("bits_per_raw_sample"))
         or _as_int(stream.get("bits_per_sample"))
         or None,
         has_cover=any(
@@ -215,11 +218,8 @@ def extract_cover(path: str | os.PathLike[str]) -> bytes | None:
         "-",
     ]
     try:
-        completed = subprocess.run(
-            args,
-            capture_output=True,
-            timeout=settings.cover_extract_timeout_s,
-            check=False,
+        codigo, datos, pasada = _salida_con_tope(
+            args, tope, settings.cover_extract_timeout_s
         )
     except FileNotFoundError:
         log.error("Tool not found: %s. ffmpeg is a required dependency.", args[0])
@@ -227,19 +227,61 @@ def extract_cover(path: str | os.PathLike[str]) -> bytes | None:
     except subprocess.TimeoutExpired:
         log.warning("Gave up extracting the cover of %r", str(path))
         return None
-    if completed.returncode != 0 or not completed.stdout:
-        return None
-    if len(completed.stdout) > tope:
+    if pasada:
         log.warning(
-            "The embedded cover of %r is %d KB, over the %d KB limit, so Lydarr does not show it; the file is untouched. Raise Largest cover shown in Settings, Library, Scanning if this is normal for your library.",
+            "The embedded cover of %r is larger than the %d KB limit, so Lydarr does not show it; the file is untouched. Raise Largest cover shown in Settings, Library, Scanning if this is normal for your library.",
             str(path),
-            len(completed.stdout) // 1024,
             settings.cover_max_size_kb,
         )
         return None
-    return completed.stdout
+    if codigo != 0 or not datos:
+        return None
+    return datos
 
 
+def _salida_con_tope(
+    args: list[str], tope: int, timeout: float
+) -> tuple[int, bytes, bool]:
+    proceso = subprocess.Popen(
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    vencido = threading.Event()
+
+    def matar() -> None:
+        vencido.set()
+        proceso.kill()
+
+    reloj = threading.Timer(timeout, matar)
+    reloj.start()
+    trozos: list[bytes] = []
+    leidos = 0
+    pasada = False
+    try:
+        assert proceso.stdout is not None
+        while trozo := proceso.stdout.read(_TROZO):
+            leidos += len(trozo)
+            if leidos > tope:
+                pasada = True
+                proceso.kill()
+                break
+            trozos.append(trozo)
+        proceso.wait()
+    finally:
+        reloj.cancel()
+        if proceso.poll() is None:
+            proceso.kill()
+            proceso.wait()
+        if proceso.stdout is not None:
+            proceso.stdout.close()
+    if vencido.is_set() and proceso.returncode != 0:
+        raise subprocess.TimeoutExpired(args, timeout)
+    return (proceso.returncode, b"".join(trozos), pasada)
+
+
+_TROZO = 64 * 1024
 DECODED_HASH_CODECS = frozenset({"ape"})
 
 
@@ -598,6 +640,11 @@ def normalize_codec(codec: str | None) -> str | None:
     return limpio or None
 
 
+def is_dsd(codec: str | None) -> bool:
+    limpio = normalize_codec(codec)
+    return limpio is not None and limpio.startswith("dsd_")
+
+
 def classify_bitrate(bitrate: int | None) -> int | None:
     if bitrate is None or bitrate <= 0:
         return None
@@ -678,6 +725,8 @@ def classify_quality(
     limpio = normalize_codec(codec)
     if limpio is None:
         return (Quality.UNKNOWN, None)
+    if is_dsd(limpio):
+        return (Quality.LOSSLESS, True)
     sin_perdida, con_perdida, ambiguos = _codec_table(get_app_settings().ffmpeg_path)
     if limpio in ambiguos:
         return (Quality.UNKNOWN, None)
@@ -714,6 +763,8 @@ def classify_badge(
         if tramo == BITRATE_TIERS[0]:
             return QualityBadge.LOSSY_HIGH
         return QualityBadge.LOSSY
+    if is_dsd(codec):
+        return QualityBadge.HI_RES
     if grupo is not Quality.LOSSLESS or bit_depth is None or sample_rate is None:
         return None
     perfil = classify_profile(bit_depth, sample_rate)

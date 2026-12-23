@@ -8,11 +8,12 @@ import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Self, TypeVar
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 import httpx
 from app import __version__
 from app.clients.salida import outbound_options
 from app.core.circuito import CircuitBreaker, get_circuit
+from app.core.red import public_url
 from app.core.registro import acotado, get_logger
 from app.core.settings_store import (
     LRCLIB_PAUSE_CEILING_S,
@@ -88,12 +89,6 @@ class LrclibRateLimited(LrclibError):
 
 def server_label(url: str) -> str:
     return urlsplit(url).netloc.rpartition("@")[2] or url
-
-
-def public_url(url: str) -> str:
-    partes = urlsplit(url)
-    host = partes.netloc.rpartition("@")[2]
-    return urlunsplit((partes.scheme, host, partes.path.rstrip("/"), "", ""))
 
 
 def circuit_name(url: str) -> str:

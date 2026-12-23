@@ -47,24 +47,21 @@ def running_values(request_port: int | None) -> dict[str, object]:
     }
 
 
-def _al_arrancar_bind(guardado: str) -> str:
-    from app.core.settings_store import bind_address_problem
-
-    return guardado.strip() if bind_address_problem(guardado) is None else "*"
-
-
 def pending_restart(request_port: int | None) -> dict[str, dict[str, object]]:
-    from app.core.settings_store import get_app_settings
+    from app.core.settings_store import (
+        bind_address_at_startup,
+        get_app_settings,
+        mounted_url_base,
+    )
 
     ajustes = get_app_settings()
     corriendo = running_values(request_port)
-    guardado = ajustes.url_base.strip().strip("/")
-    guardado = f"/{guardado}" if guardado else ""
+    guardado = mounted_url_base(ajustes.url_base)
     pendiente: dict[str, dict[str, object]] = {}
     if corriendo["port"] is not None and ajustes.port != corriendo["port"]:
         pendiente["port"] = {"running": corriendo["port"], "saved": ajustes.port}
     if corriendo["bind_address"] is not None:
-        al_arrancar = _al_arrancar_bind(ajustes.bind_address)
+        al_arrancar, _ = bind_address_at_startup(ajustes.bind_address)
         if al_arrancar != corriendo["bind_address"]:
             pendiente["bind_address"] = {
                 "running": corriendo["bind_address"],
@@ -89,10 +86,22 @@ def supervisor() -> str | None:
     return None
 
 
-def restart_soon() -> None:
+_PEDIDO = False
+
+
+def restart_requested() -> bool:
+    return _PEDIDO
+
+
+def restart_soon() -> bool:
+    global _PEDIDO
+    if _PEDIDO:
+        return False
     log.warning(
         "Restart requested from the interface; %s will start Lydarr again", supervisor()
     )
     asyncio.get_running_loop().call_later(
         _ESPERA_S, os.kill, os.getpid(), signal.SIGTERM
     )
+    _PEDIDO = True
+    return True

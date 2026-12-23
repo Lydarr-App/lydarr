@@ -5,6 +5,7 @@ from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients.lrclib import (
@@ -18,7 +19,7 @@ from app.clients.lrclib import (
 )
 from app.core.registro import get_logger
 from app.core.settings_store import get_app_settings
-from app.db.base import utcnow
+from app.db.base import in_values, utcnow
 from app.db.enums import (
     HUMAN_SOURCES,
     ActionType,
@@ -173,7 +174,7 @@ async def preview_research(file_ids: Sequence[int]) -> ResearchPreview:
             .select_from(File)
             .outerjoin(FileLyrics, FileLyrics.file_id == File.id)
             .outerjoin(Lyrics, FileLyrics.lyrics_id == Lyrics.id)
-            .where(File.id.in_(list(file_ids)), File.status == FileStatus.PRESENT)
+            .where(in_values(File.id, file_ids), File.status == FileStatus.PRESENT)
         )
         total = 0
         for path, catalogo, status, source in rows:
@@ -377,7 +378,7 @@ async def _collect_groups(
     async with session_scope() as session:
         query = select(File).where(File.status == FileStatus.PRESENT)
         if file_ids is not None:
-            query = query.where(File.id.in_(list(file_ids)))
+            query = query.where(in_values(File.id, file_ids))
         if force is not None and (not force.replace_manual):
             humanas = select(func.count()).select_from(
                 query.where(File.id.in_(_humanas())).subquery()
@@ -489,6 +490,34 @@ def _excluded(force: ForceOptions | None):
     for extra in conditions[1:]:
         combined = combined | extra
     return link.where(combined)
+
+
+async def lyric_by_identity(
+    session: AsyncSession, identidad: tuple[str, str, int]
+) -> Lyrics | None:
+    artist_norm, title_norm, duracion = identidad
+    return await session.scalar(
+        select(Lyrics).where(
+            Lyrics.artist_norm == artist_norm,
+            Lyrics.title_norm == title_norm,
+            Lyrics.duration_s == duracion,
+        )
+    )
+
+
+async def lyric_identity_of(session: AsyncSession, item: File) -> LyricRequest | None:
+    pedido = await _build_request(session, item)
+    if pedido is not None:
+        return pedido
+    if not item.tag_artist or not item.duration_s or item.duration_s <= 0:
+        return None
+    return LyricRequest(
+        artist=item.tag_artist.strip(),
+        title=Path(item.path).stem,
+        album=(item.tag_album or "").strip() or None,
+        duration_s=item.duration_s,
+        duration_suspect=item.duration_suspect,
+    )
 
 
 async def _build_request(session: AsyncSession, item: File) -> LyricRequest | None:
@@ -798,7 +827,7 @@ async def _etapas_en(
     return None
 
 
-_SIN_HALLAZGO = frozenset(
+NOTHING_FOUND = frozenset(
     {LyricsStatus.NOT_FOUND, LyricsStatus.REVIEW, LyricsStatus.MEDLEY}
 )
 
@@ -811,7 +840,7 @@ async def _cascada(
     alias: Sequence[str],
 ) -> _Outcome:
     outcome = await _run_cascade(lrclib, request, result, rechazados)
-    if outcome.status not in _SIN_HALLAZGO:
+    if outcome.status not in NOTHING_FOUND:
         return outcome
     for otro in alias:
         intento = await _run_cascade(
@@ -819,7 +848,7 @@ async def _cascada(
         )
         for paso in intento.trace.attempts:
             outcome.trace.add(f"as {otro} · {paso.stage}", paso.verdict, paso.detail)
-        if intento.status not in _SIN_HALLAZGO:
+        if intento.status not in NOTHING_FOUND:
             outcome.trace.add(
                 STAGE_ALIAS, MATCH, f"found as {otro}, an alias of {request.artist}"
             )
@@ -1153,7 +1182,7 @@ async def _linked_lyrics(file_ids: Sequence[int]) -> Lyrics | None:
             await session.scalars(
                 select(Lyrics)
                 .join(FileLyrics, FileLyrics.lyrics_id == Lyrics.id)
-                .where(FileLyrics.file_id.in_(list(file_ids)))
+                .where(in_values(FileLyrics.file_id, file_ids))
             )
         )
     return max(letras, key=lambda letra: _quality(letra.status), default=None)
@@ -1164,7 +1193,7 @@ async def _inherited_lyrics(file_ids: Sequence[int]) -> Lyrics | None:
         tracks = set(
             await session.scalars(
                 select(File.track_id).where(
-                    File.id.in_(file_ids), File.track_id.is_not(None)
+                    in_values(File.id, file_ids), File.track_id.is_not(None)
                 )
             )
         )
@@ -1175,8 +1204,8 @@ async def _inherited_lyrics(file_ids: Sequence[int]) -> Lyrics | None:
             .join(FileLyrics, FileLyrics.lyrics_id == Lyrics.id)
             .join(File, File.id == FileLyrics.file_id)
             .where(
-                File.track_id.in_(tracks),
-                File.id.not_in(file_ids),
+                in_values(File.track_id, tracks),
+                ~in_values(File.id, file_ids),
                 Lyrics.status.in_(_DONABLE),
             )
             .order_by(
@@ -1457,7 +1486,12 @@ async def propagate_to_same_recording(file_ids: Sequence[int]) -> list[int]:
             await session.scalars(
                 select(File.audio_hash)
                 .join(FileLyrics, FileLyrics.file_id == File.id)
-                .where(File.id.in_(file_ids), File.audio_hash.is_not(None))
+                .join(Lyrics, Lyrics.id == FileLyrics.lyrics_id)
+                .where(
+                    in_values(File.id, file_ids),
+                    File.audio_hash.is_not(None),
+                    Lyrics.status.in_(_DONABLE),
+                )
             )
         )
         if not hashes:
@@ -1467,8 +1501,7 @@ async def propagate_to_same_recording(file_ids: Sequence[int]) -> list[int]:
                 select(File.id, File.audio_hash)
                 .outerjoin(FileLyrics, FileLyrics.file_id == File.id)
                 .where(
-                    File.audio_hash.in_(hashes),
-                    File.id.not_in(file_ids),
+                    in_values(File.audio_hash, hashes),
                     File.status == FileStatus.PRESENT,
                     File.catalog_status == CatalogStatus.CATALOGED,
                     FileLyrics.id.is_(None),
@@ -1477,14 +1510,26 @@ async def propagate_to_same_recording(file_ids: Sequence[int]) -> list[int]:
         )
         if not siblings:
             return []
-        lyric_of = {
-            audio_hash: (lyrics_id, gap)
-            for audio_hash, lyrics_id, gap in await session.execute(
-                select(File.audio_hash, FileLyrics.lyrics_id, FileLyrics.duration_gap_s)
-                .join(FileLyrics, FileLyrics.file_id == File.id)
-                .where(File.id.in_(file_ids), File.audio_hash.in_(hashes))
+        lyric_of: dict[str, tuple[int, float | None]] = {}
+        mejor: dict[str, int] = {}
+        for audio_hash, lyrics_id, gap, status in await session.execute(
+            select(
+                File.audio_hash,
+                FileLyrics.lyrics_id,
+                FileLyrics.duration_gap_s,
+                Lyrics.status,
             )
-        }
+            .join(FileLyrics, FileLyrics.file_id == File.id)
+            .join(Lyrics, Lyrics.id == FileLyrics.lyrics_id)
+            .where(
+                in_values(File.id, file_ids),
+                in_values(File.audio_hash, hashes),
+                Lyrics.status.in_(_DONABLE),
+            )
+        ):
+            if _quality(status) > mejor.get(audio_hash, -1):
+                mejor[audio_hash] = _quality(status)
+                lyric_of[audio_hash] = (lyrics_id, gap)
         linked = []
         for file_id, audio_hash in siblings:
             found = lyric_of.get(audio_hash)

@@ -9,10 +9,11 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.registro import get_logger
 from app.core.settings_store import AppSettings, get_app_settings
-from app.db.base import utcnow
+from app.db.base import in_values, utcnow
 from app.db.enums import (
     INSTRUMENTAL_STATUSES,
     ActionType,
+    DiscardReason,
     EntityType,
     FileStatus,
     LyricsSource,
@@ -43,8 +44,8 @@ from app.services.lrc import (
     is_plain_file,
     lyric_destination,
     lyric_paths_for,
+    read_lrc_bytes,
     read_lrc_file,
-    readable_lrc,
     sort_verses,
     strip_lrc_header,
     unix_newlines,
@@ -69,6 +70,7 @@ from app.services.rutas import (
     validate_within_root,
 )
 from app.services.tareas import report_progress, request_coverage_snapshot, task_run
+from app.services.txt_ajeno_nota import note_foreign_txt
 
 log = get_logger("LyricWriter")
 TASK_NAME = "write_lyrics"
@@ -253,10 +255,12 @@ async def _write_pending(
         result.status = RunStatus.INCOMPLETE
         result.message = MESSAGE_ROOT_DOWN
     primero: _Written | None = None
+    tratados: list[int] = []
     for job in jobs:
         if _root_is_down(job.audio_path, caidas):
             result.skipped_root_down += 1
             continue
+        tratados.append(job.file_id)
         written = await asyncio.to_thread(
             _write_one, job, replace_manual, replace_foreign
         )
@@ -274,7 +278,21 @@ async def _write_pending(
         message_key = MESSAGE_WRITE_FAILED
     if primero is not None and message_key != MESSAGE_ROOT_DOWN:
         result.message = _resumen(result, primero)
+    await _anotar_txt_ajenos(tratados)
     return await _finish(result, message_key=message_key)
+
+
+async def _anotar_txt_ajenos(file_ids: list[int]) -> None:
+    try:
+        hallados = await note_foreign_txt(file_ids)
+    except Exception:
+        log.exception("Could not check for other lyric files beside the ones written")
+        return
+    if hallados:
+        log.info(
+            "%d lyric file(s) not written by Lydarr sit beside the lyrics just written: listed in Problem files",
+            hallados,
+        )
 
 
 def _downed_roots(jobs: Sequence[_Job]) -> set[str]:
@@ -309,9 +327,9 @@ async def _collect(
                         Lyrics.plain_content.is_(None),
                     )
                 ),
-                FileLyrics.lrc_path.is_(None),
+                or_(FileLyrics.retire_file.is_(False), FileLyrics.lrc_path.is_(None)),
             )
-            .values(pending_write=False)
+            .values(pending_write=False, retire_file=False)
         )
         if sueltas.rowcount:
             log.info(
@@ -336,7 +354,7 @@ async def _collect(
             )
         )
         if file_ids is not None:
-            query = query.where(File.id.in_(list(file_ids)))
+            query = query.where(in_values(File.id, file_ids))
         if limit is not None:
             query = query.limit(limit)
         jobs: list[_Job] = []
@@ -370,7 +388,7 @@ async def _collect(
                     source=lyric.source,
                     original_artist=lyric.original_artist,
                     instrumental=coverage_bucket(lyric.status) == "instrumental",
-                    removed=_quitada(lyric),
+                    removed=link.retire_file,
                     lrclib_id=lyric.lrclib_id
                     if lyric.source is LyricsSource.LRCLIB
                     else None,
@@ -565,9 +583,9 @@ def _predecessor(job: _Job, target: Path | None) -> Path | None:
         not is_plain_file(previous) or job.stored_path_claimed
     ):
         return None
-    if previous.is_symlink() or presencia.presence(previous) in (
-        presencia.Presence.ABSENT,
-        presencia.Presence.UNKNOWN,
+    if (
+        previous.is_symlink()
+        or presencia.presence(previous) is presencia.Presence.ABSENT
     ):
         return None
     return previous
@@ -651,15 +669,6 @@ def _clear_previous(
     )
 
 
-def _quitada(lyric: Lyrics) -> bool:
-    return (
-        lyric.status is LyricsStatus.NOT_FOUND
-        and lyric.source is None
-        and (not lyric.synced_content)
-        and (not lyric.plain_content)
-    )
-
-
 def _choose_body(job: _Job) -> tuple[str | None, bool]:
     if job.instrumental:
         return (None, False)
@@ -671,20 +680,19 @@ def _choose_body(job: _Job) -> tuple[str | None, bool]:
 
 
 def _same_on_disk(target: Path, text: str) -> bool:
-    if readable_lrc(target) is None:
-        return False
-    try:
-        return target.read_bytes() == text.encode("utf-8")
-    except OSError:
-        return False
+    actual = read_lrc_bytes(target)
+    return actual is not None and actual == text.encode("utf-8")
 
 
 def _only_line_endings_differ(target: Path, text: str) -> bool:
-    if readable_lrc(target) is None:
+    crudo = read_lrc_bytes(target)
+    if crudo is None:
         return False
     try:
-        actual = target.read_bytes().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+        actual = crudo.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    if actual == text:
         return False
 
     def unix(texto: str) -> str:
@@ -712,9 +720,9 @@ def _guard_existing(
         return None
     if job.source is LyricsSource.MANUAL and (not replace_manual):
         return _Written(skipped="manual")
-    if readable_lrc(target) is None:
+    current = read_lrc_bytes(target)
+    if current is None:
         return _Written(skipped="external")
-    current = target.read_bytes()
     fingerprint = content_fingerprint(current.decode("utf-8", errors="replace"))
     edited_outside = (
         stored_fingerprint is not None and fingerprint != stored_fingerprint
@@ -740,6 +748,13 @@ def _guard_existing(
     return None
 
 
+def _soltar(link: FileLyrics, job: _Job) -> None:
+    if link.retire_file and (not job.removed):
+        return
+    link.pending_write = False
+    link.retire_file = False
+
+
 async def _apply(job: _Job, written: _Written, result: WriteResult) -> None:
     async with session_scope() as session:
         link = await session.get(FileLyrics, job.link_id)
@@ -748,7 +763,7 @@ async def _apply(job: _Job, written: _Written, result: WriteResult) -> None:
             return
         if written.skipped is not None:
             _count_skip(written.skipped, result)
-            link.pending_write = False
+            _soltar(link, job)
             return
         if written.error is not None:
             if written.read_only:
@@ -760,6 +775,7 @@ async def _apply(job: _Job, written: _Written, result: WriteResult) -> None:
                     session,
                     origin=str(written.recycled_from),
                     destination=written.recycled,
+                    reason=DiscardReason.REPLACED,
                     file_id=job.file_id,
                 )
             return
@@ -785,7 +801,7 @@ async def _apply(job: _Job, written: _Written, result: WriteResult) -> None:
             link.lrc_tool = None
             link.lrc_tool_version = None
             link.lrc_tags = None
-            link.pending_write = False
+            _soltar(link, job)
             item.has_lrc = False
             item.lrc_synced = None
             item.lrc_valid = None
@@ -798,7 +814,7 @@ async def _apply(job: _Job, written: _Written, result: WriteResult) -> None:
         link.content_hash = written.fingerprint
         if not written.unchanged:
             link.written_at = utcnow()
-        link.pending_write = False
+        _soltar(link, job)
         link.lrc_tool = written.tags.get("re")
         link.lrc_tool_version = written.tags.get("ve")
         link.lrc_tags = written.tags or None
@@ -843,6 +859,7 @@ async def _apply(job: _Job, written: _Written, result: WriteResult) -> None:
                 session,
                 origin=str(written.recycled_from or written.target),
                 destination=written.recycled,
+                reason=DiscardReason.REPLACED,
                 file_id=job.file_id,
             )
         elif written.deleted is not None:
@@ -860,11 +877,11 @@ async def _record_predecessor(
 ) -> None:
     assert written.predecessor is not None
     motivo = (
-        "removed"
+        DiscardReason.REMOVED
         if written.removed
-        else "instrumental"
+        else DiscardReason.INSTRUMENTAL
         if written.cleared
-        else "format_changed"
+        else DiscardReason.FORMAT_CHANGED
     )
     if written.predecessor_recycled is None:
         await record_action(
@@ -886,6 +903,7 @@ async def _record_predecessor(
         session,
         origin=str(written.predecessor),
         destination=written.predecessor_recycled,
+        reason=motivo,
         file_id=job.file_id,
     )
 
@@ -1050,7 +1068,7 @@ async def _embedded_candidates(
         )
     )
     if file_ids is not None:
-        query = query.where(File.id.in_(list(file_ids)))
+        query = query.where(in_values(File.id, file_ids))
     candidatos: list[_EmbeddedCandidate] = []
     for item, lyric in await session.execute(query):
         if not mundos.in_lookup_scope(item.path, item.catalog_status, manual=True):

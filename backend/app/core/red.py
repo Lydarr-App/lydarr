@@ -1,6 +1,7 @@
 from __future__ import annotations
 from ipaddress import ip_address, ip_network
 from typing import NamedTuple
+from urllib.parse import urlsplit, urlunsplit
 from starlette.requests import Request
 from app.core.settings_store import get_app_settings
 
@@ -110,6 +111,33 @@ def is_local(
     return False
 
 
+def loopback_hint(url: str, service: str) -> str:
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+    if host == "localhost" or host.endswith(".localhost"):
+        es_esta = True
+    else:
+        try:
+            direccion = ip_address(host)
+        except ValueError:
+            return ""
+        es_esta = direccion.is_loopback or direccion.is_unspecified
+    if not es_esta:
+        return ""
+    return f" {host} is this machine: if Lydarr runs in a container, that is Lydarr itself, not {service}. Use {service}'s container name if they share a Docker network, or the IP address of the machine it runs on."
+
+
+def public_url(url: str) -> str:
+    try:
+        partes = urlsplit(url)
+    except ValueError:
+        return "(unreadable address)"
+    host = partes.netloc.rpartition("@")[2]
+    return urlunsplit((partes.scheme, host, partes.path.rstrip("/"), "", ""))
+
+
 def host_without_port(raw: str) -> str:
     host = raw.strip().lower()
     if host.startswith("["):
@@ -154,4 +182,5 @@ __all__ = [
     "is_local",
     "parse_network",
     "parse_networks",
+    "public_url",
 ]

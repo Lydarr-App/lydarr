@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import NamedTuple
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients.lidarr import (
@@ -18,6 +18,7 @@ from app.clients.lidarr import (
     LidarrError,
     LidarrImage,
     LidarrNotFound,
+    LidarrServerError,
     LidarrTrack,
     LidarrTrackFile,
     LidarrUnavailable,
@@ -25,9 +26,9 @@ from app.clients.lidarr import (
 from app.clients.salida import outbound_options
 from app.core.registro import get_logger, named
 from app.core.settings_store import AppSettings, get_app_settings, is_configured
-from app.db.base import utcnow
+from app.db.base import in_values, utcnow
 from app.db.enums import ActionType, EntityType, MessageLevel, RunStatus, TrackStatus
-from app.db.models import Album, Artist, LidarrRootFolder, Track
+from app.db.models import Album, Artist, File, LidarrRootFolder, Track
 from app.db.session import session_scope
 from app.services import lidarr_config, revision_lidarr
 from app.services.caratulas import cache_images
@@ -89,7 +90,7 @@ async def sync_catalog(client: LidarrClient | None = None) -> SyncResult:
             result = await _sync_catalog(lidarr)
             outcome.report(result.status, result.message)
         _pedir_reconciliacion(result)
-        _pedir_descatalogados(result)
+        await _pedir_descatalogados(result)
         return result
     finally:
         if owns_client:
@@ -108,15 +109,22 @@ def _pedir_reconciliacion(result: SyncResult) -> None:
     )
 
 
-def _pedir_descatalogados(result: SyncResult) -> None:
-    if not result.is_complete or not result.uncataloged_artists:
+async def _pedir_descatalogados(result: SyncResult) -> None:
+    if not result.is_complete:
+        return
+    async with session_scope() as session:
+        pendientes = await session.scalar(
+            select(func.count(File.id))
+            .join(Track, Track.id == File.track_id)
+            .where(Track.in_catalog.is_(False))
+        )
+    if not pendientes:
         return
     from app.core.planificador import get_scheduler
     from app.processes import p7_mantenimiento as p7
 
     get_scheduler().pedir_turno(
-        p7.TASK_DECATALOGED,
-        motivo=f"Lidarr no longer has {result.uncataloged_artists} artist(s)",
+        p7.TASK_DECATALOGED, motivo=f"{pendientes} file(s) left Lidarr's catalogue"
     )
 
 
@@ -213,7 +221,7 @@ async def _sync_catalog(lidarr: LidarrClient) -> SyncResult:
             )
             result.status = RunStatus.INCOMPLETE
             result.failed_artist = artist.name
-            result.message = f"Interrupted at {artist.name}: {error}"
+            result.message = _interrupted(artist.name, error, result, len(artists))
             break
         try:
             counts = await _store_artist(payload)
@@ -260,6 +268,16 @@ async def _sync_catalog(lidarr: LidarrClient) -> SyncResult:
         message_key=MESSAGE_INCOMPLETE if not result.is_complete else None,
         level=MessageLevel.WARNING,
     )
+
+
+def _interrupted(name: str, error: LidarrError, result: SyncResult, total: int) -> str:
+    pendientes = total - result.artists_synced
+    causa = (
+        " Lidarr is up but fails on this artist, often because of its own database: check Lidarr's logs."
+        if isinstance(error, LidarrServerError)
+        else ""
+    )
+    return f"Interrupted at {name}: {error}.{causa} {pendientes} of {total} artists are not updated and are left out of reconciliation until a sync completes."
 
 
 async def _ocupado(lidarr: LidarrClient) -> list[str]:
@@ -498,7 +516,10 @@ async def sync_album(
     if guardado is None:
         raise LidarrError("That album is not in Lydarr yet. Sync the artist first.")
     stored = guardado.count
-    covers = await _cache_covers(_as_images(album.images), _transport_of(client))
+    etiqueta = f"{artist.name} - {album.title}"
+    covers = await _cache_covers(
+        _as_images(album.images, etiqueta), _transport_of(client)
+    )
     log.info(
         "Targeted sync of album %s: %d tracks, %d covers", album.title, stored, covers
     )
@@ -592,14 +613,22 @@ async def _cache_covers(
 async def _cache_artwork(
     payload: _ArtistPayload, transport: httpx.AsyncBaseTransport | None = None
 ) -> int:
-    images = _as_images(payload.artist.images)
+    images = _as_images(payload.artist.images, payload.artist.name)
     for album in payload.albums:
-        images += _as_images(album.images)
+        images += _as_images(album.images, f"{payload.artist.name} - {album.title}")
     return await _cache_covers(images, transport)
 
 
-def _as_images(images: list[LidarrImage]) -> list[dict[str, str]]:
-    return [{"cover_type": image.cover_type, "url": image.url} for image in images]
+def _as_images(images: list[LidarrImage], label: str) -> list[dict[str, str | None]]:
+    return [
+        {
+            "cover_type": image.cover_type,
+            "url": image.url,
+            "remote_url": image.remote_url,
+            "label": label,
+        }
+        for image in images
+    ]
 
 
 async def _fetch_artist(lidarr: LidarrClient, artist: LidarrArtist) -> _ArtistPayload:
@@ -836,7 +865,9 @@ async def _retire_tracks_of(
     ids = [album.id for album in albums]
     rows = list(
         await session.scalars(
-            select(Track).where(Track.album_id.in_(ids), Track.in_catalog.is_(True))
+            select(Track).where(
+                in_values(Track.album_id, ids), Track.in_catalog.is_(True)
+            )
         )
     )
     counts: dict[int, int] = dict.fromkeys(ids, 0)
@@ -905,7 +936,7 @@ async def _upsert_tracks(
     files_by_id = {item.lidarr_id: item for item in track_files}
     album_ids = [album.id for album in albums.values()]
     rows = list(
-        await session.scalars(select(Track).where(Track.album_id.in_(album_ids)))
+        await session.scalars(select(Track).where(in_values(Track.album_id, album_ids)))
     )
     existing = {row.lidarr_id: row for row in rows if row.lidarr_id is not None}
     by_mbid: dict[str, Track] = {}
@@ -1075,6 +1106,11 @@ async def _finish(
                     key,
                     level=level,
                     detail={"detail": result.message, "artist": result.failed_artist},
+                    red_after=timedelta(
+                        hours=get_app_settings().sync_incomplete_red_after_h
+                    )
+                    if key == MESSAGE_INCOMPLETE
+                    else None,
                 )
             else:
                 await clear_message(session, key)

@@ -63,7 +63,7 @@ export default defineConfig(({ mode }) => {
             environment: 'happy-dom',
             globals: true,
             include: ['src/**/*.test.{ts,tsx}'],
-            setupFiles: ['src/test/sinRed.ts'],
+            setupFiles: ['src/test/sinRed.ts', 'src/test/esperas.ts'],
             restoreMocks: true,
         },
         build: {

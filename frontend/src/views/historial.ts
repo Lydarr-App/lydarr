@@ -1,7 +1,7 @@
 import { REASON_TAGS } from '../components/motivosLrc';
 import { enTabla } from '../services/tabla';
 import { present } from './mensajes';
-import { formatCount } from '../services/cifras';
+import { countOf, formatCount } from '../services/cifras';
 import { qualityShort } from '../services/calidadAudio';
 type Detail = Record<string, unknown> | null;
 interface Presentation {
@@ -44,14 +44,14 @@ const PRESENTATION: Record<string, Presentation> = {
     lyrics_replaced: { label: 'lyric replaced', summary: escritura },
     lyrics_edited: {
         label: 'lyric edited',
-        summary: (d) => num(d?.files) > 0 ? `${num(d?.files)} file${num(d?.files) === 1 ? '' : 's'} to rewrite` : null,
+        summary: (d) => num(d?.files) > 0 ? `${countOf(num(d?.files), 'file')} to rewrite` : null,
     },
     embedded_lyrics_changed: {
         label: 'embedded lyric changed',
         target: (d) => nombre(d?.path),
         summary: (d) => partes(d?.written === true ? "replaced with Lydarr's" : 'removed', Array.isArray(d?.removed) &&
             d.removed.length > 0 &&
-            `${d.removed.length} field${d.removed.length === 1 ? '' : 's'} taken out`),
+            `${countOf(d.removed.length, 'field')} taken out`),
     },
     lyrics_captured: {
         label: 'lyric captured',
@@ -61,7 +61,7 @@ const PRESENTATION: Record<string, Presentation> = {
     lyrics_lookup_run: {
         label: 'lyrics lookup',
         target: () => 'library',
-        summary: (d) => partes(`${formatCount(num(d?.queries))} queries`, si(d?.synced, 'synced'), si(d?.plain, 'plain'), si(d?.not_found, 'not found'), si(d?.reused, 'reused')),
+        summary: (d) => partes(countOf(num(d?.queries), 'query', 'queries'), si(d?.synced, 'synced'), si(d?.plain, 'plain'), si(d?.not_found, 'not found'), si(d?.reused, 'reused')),
     },
     lrc_moved: {
         label: '.lrc moved',
@@ -91,7 +91,7 @@ const PRESENTATION: Record<string, Presentation> = {
     recycle_bin_turned_off: {
         label: 'recycle bin turned off',
         target: () => 'recycle bin',
-        summary: (d) => `${formatCount(num(d?.deleted))} files deleted`,
+        summary: (d) => `${countOf(num(d?.deleted), 'file')} deleted`,
     },
     file_replaced: {
         label: 'file replaced',
@@ -151,7 +151,7 @@ const PRESENTATION: Record<string, Presentation> = {
         label: 'sync',
         target: (d) => (typeof d?.artist === 'string' ? d.artist : 'Lidarr'),
         summary: (d) => partes(typeof d?.album === 'string' && d.album, d?.artists_seen !== undefined &&
-            `${num(d?.artists_synced)} of ${num(d?.artists_seen)} artists`, si(d?.albums, 'albums'), si(d?.tracks, 'tracks'), typeof d?.failed_artist === 'string' && `stopped at ${d.failed_artist}`),
+            `${formatCount(num(d?.artists_synced))} of ${countOf(num(d?.artists_seen), 'artist')}`, si(d?.albums, 'albums'), si(d?.tracks, 'tracks'), typeof d?.failed_artist === 'string' && `stopped at ${d.failed_artist}`),
     },
     scan_run: {
         label: 'scan',
@@ -170,6 +170,15 @@ const PRESENTATION: Record<string, Presentation> = {
         target: (d) => nombre(d?.backup),
         summary: (d) => si(d?.removed_old, 'old removed'),
     },
+    backup_restored: {
+        label: 'backup restored',
+        target: (d) => nombre(d?.backup),
+        summary: (d) => typeof d?.previous === 'string' && d.previous ? `previous saved as ${d.previous}` : null,
+    },
+    backup_deleted: {
+        label: 'backup deleted',
+        target: (d) => nombre(d?.backup),
+    },
     task_failed: {
         label: 'task failed',
         target: (d) => (typeof d?.task === 'string' ? d.task : null),
@@ -182,7 +191,7 @@ const PRESENTATION: Record<string, Presentation> = {
     plex_notified: {
         label: 'Plex notified',
         target: () => 'Plex',
-        summary: (d) => partes(`${num(d?.albums)} album${num(d?.albums) === 1 ? '' : 's'}`, si(d?.not_found, 'not in Plex yet')),
+        summary: (d) => partes(countOf(num(d?.albums), 'album'), si(d?.not_found, 'not in Plex yet')),
     },
     log_level_restored: {
         label: 'log level restored',
@@ -236,6 +245,7 @@ export function actionTone(action: string, detail: Detail): string {
         'file_deleted',
         'lrc_deleted',
         'recycle_bin_turned_off',
+        'backup_deleted',
     ].includes(action)) {
         return 'is-remove';
     }

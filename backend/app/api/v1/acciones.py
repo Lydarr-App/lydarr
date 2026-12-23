@@ -7,10 +7,10 @@ from sqlalchemy import select
 from app.api.deps import BATCH_MAX, Session
 from app.clients.lidarr import LidarrAuthError, LidarrBusy, LidarrError, LidarrNotFound
 from app.core.registro import get_logger
-from app.db.base import RowId
+from app.db.base import RowId, in_values
 from app.db.enums import FileStatus
 from app.db.models import Album, Artist, File
-from app.processes import p1_sincronizacion, p2_escaneo, p3_reconciliacion, p4_letras
+from app.processes import p1_sincronizacion, p4_letras
 from app.services.pasadas import (
     ArtistGone,
     NoFolderToScan,
@@ -89,7 +89,7 @@ async def refresh_album(album_id: RowId, session: Session) -> dict[str, Any]:
 
 
 async def _refresh(
-    sync: Callable[[], Awaitable[p1_sincronizacion.SyncResult]],
+    sync: Callable[[], Awaitable[p1_sincronizacion.SyncResult]] | None,
     *,
     folder: Callable[[Session], Awaitable[list[str] | None]] | None,
     what: str,
@@ -197,7 +197,9 @@ class LyricSearchRequest(BaseModel):
 async def search_lyrics_for_files(
     body: LyricSearchRequest, session: Session
 ) -> dict[str, Any]:
-    existen = set(await session.scalars(select(File.id).where(File.id.in_(body.ids))))
+    existen = set(
+        await session.scalars(select(File.id).where(in_values(File.id, body.ids)))
+    )
     faltan = [file_id for file_id in body.ids if file_id not in existen]
     pedidos = [file_id for file_id in body.ids if file_id in existen]
     resultado = await _search(pedidos, force=True)
@@ -222,35 +224,12 @@ async def search_file_lyric(
 
 
 async def _scan_and_reconcile(folder: str | list[str], what: str) -> dict[str, Any]:
-    log.info("Targeted scan requested for %s: %s", what, folder)
-    try:
-        scan = await p2_escaneo.scan_library(folder)
-    except TaskBusy as error:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
-    result: dict[str, Any] = {
-        "scan": {
-            "status": scan.status.value,
-            "files_seen": scan.files_seen,
-            "files_new": scan.files_new,
-            "files_updated": scan.files_updated,
-            "message": scan.message,
-        }
-    }
-    if not scan.is_complete:
-        result["reconcile"] = None
-        return result
-    try:
-        reconcile = await p3_reconciliacion.reconcile()
-    except TaskBusy as error:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
-    result["reconcile"] = {
-        "status": reconcile.status.value,
-        "cataloged": reconcile.cataloged,
-        "uncataloged": reconcile.uncataloged,
-        "moved": reconcile.moved,
-        "message": reconcile.message,
-    }
-    return result
+    carpetas = [folder] if isinstance(folder, str) else list(folder)
+
+    async def _fijas(_session: Session) -> list[str]:
+        return carpetas
+
+    return await _refresh(None, folder=_fijas, what=what)
 
 
 async def _search(
@@ -275,7 +254,7 @@ async def retry_unreadable(body: RetryRequest, session: Session) -> dict[str, An
     vistas: set[str] = set()
     for item in await session.scalars(
         select(File)
-        .where(File.status == FileStatus.READ_ERROR, File.id.in_(body.file_ids))
+        .where(File.status == FileStatus.READ_ERROR, in_values(File.id, body.file_ids))
         .order_by(File.path)
     ):
         carpeta = album_folder_of(item.path)

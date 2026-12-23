@@ -125,6 +125,19 @@ class VersionDoubt(StrEnum):
     ENDS_EARLY = "ends_early"
 
 
+class DiscardReason(StrEnum):
+    REPLACED = "replaced"
+    FORMAT_CHANGED = "format_changed"
+    INSTRUMENTAL = "instrumental"
+    REMOVED = "removed"
+    ORPHAN = "orphan"
+    LOOSE = "loose"
+    DELETED = "deleted"
+    HYGIENE = "hygiene"
+    REVIEW = "review"
+    FOREIGN_TXT = "foreign_txt"
+
+
 class AliasSource(StrEnum):
     MANUAL = "manual"
     MUSICBRAINZ = "musicbrainz"
@@ -197,6 +210,8 @@ class ActionType(StrEnum):
     RECONCILE_RUN = "reconcile_run"
     REVIEW_RESOLVED = "review_resolved"
     BACKUP_CREATED = "backup_created"
+    BACKUP_RESTORED = "backup_restored"
+    BACKUP_DELETED = "backup_deleted"
     SERVICE_DOWN = "service_down"
     SERVICE_RECOVERED = "service_recovered"
     MESSAGE_READ = "message_read"

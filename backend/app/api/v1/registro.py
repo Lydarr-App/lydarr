@@ -3,6 +3,7 @@ import asyncio
 from pathlib import Path
 from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query, Response, status
+from app.api.deps import presence_or_409
 from app.core import registro
 from app.core.settings_store import get_app_settings
 from app.services import nivel_elevado, presencia, tareas
@@ -67,9 +68,7 @@ async def read_file(
 @router.get("/{name}/download", summary="Download a log file")
 async def download_file(name: str) -> Response:
     path = _resolve(name)
-    hay = presencia.presence(path)
-    if hay is presencia.Presence.UNKNOWN:
-        raise HTTPException(status.HTTP_409_CONFLICT, "The log file cannot be read")
+    hay = presence_or_409(path, "The log file cannot be read")
     if hay is presencia.Presence.ABSENT:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "The log file does not exist")
     content = await asyncio.to_thread(path.read_bytes)

@@ -20,7 +20,12 @@ export function describeCron(cron: string): string {
         return cron;
     const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
     const everyMinutes = /^\*\/(\d+)$/.exec(minute);
-    if (everyMinutes && hour === '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
+    if (everyMinutes &&
+        60 % Number(everyMinutes[1]) === 0 &&
+        hour === '*' &&
+        dayOfMonth === '*' &&
+        month === '*' &&
+        dayOfWeek === '*') {
         return describeInterval(Number(everyMinutes[1]) * 60);
     }
     const hours = everyHours(hour);

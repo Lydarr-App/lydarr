@@ -1,4 +1,5 @@
 import type { Settings } from '../../api/types';
+import { countOf } from '../../services/cifras';
 import { alwaysAllowed, hostListed } from '../../services/hosts';
 export type Ajustes = Settings & Record<string, unknown>;
 export const CAMPOS_SEGURIDAD = [
@@ -45,6 +46,9 @@ function lista(valor: unknown): string[] {
         .map((parte) => parte.trim())
         .filter(Boolean);
 }
+export function openToPrivateNetworks(ajustes: Ajustes): boolean {
+    return lista(ajustes.local_networks).length === 0 && ajustes.auth_method !== 'always';
+}
 export function summary(ajustes: Ajustes, pendiente: string[], letras: {
     decided: boolean;
     on: boolean;
@@ -53,7 +57,6 @@ export function summary(ajustes: Ajustes, pendiente: string[], letras: {
     const redes = lista(ajustes.local_networks);
     const nombres = lista(ajustes.trusted_hosts);
     const plex = Boolean(ajustes.plex_url && ajustes.plex_token && ajustes.plex_enabled);
-    const plural = (n: number, una: string) => `${n} ${una}${n === 1 ? '' : 's'}`;
     return [
         pendiente.includes('lidarr')
             ? { label: 'Lidarr', value: 'not set up', tone: 'warn' }
@@ -67,19 +70,25 @@ export function summary(ajustes: Ajustes, pendiente: string[], letras: {
                 ? { label: 'Lidarr settings', value: 'as Lydarr recommends', tone: 'ok' }
                 : { label: 'Lidarr settings', value: `${porMirar} to look at`, tone: 'warn' },
         propias.length > 0
-            ? { label: 'Your own collection', value: plural(propias.length, 'folder'), tone: 'ok' }
+            ? { label: 'Your own collection', value: countOf(propias.length, 'folder'), tone: 'ok' }
             : { label: 'Your own collection', value: 'skipped', tone: 'muted' },
         redes.length > 0
             ? {
                 label: 'Security',
-                value: `${plural(redes.length, 'network')} · ${plural(nombres.length, 'host name')}`,
+                value: `${countOf(redes.length, 'network')} · ${countOf(nombres.length, 'host name')}`,
                 tone: 'ok',
             }
-            : {
-                label: 'Security',
-                value: `${nombres.length > 0 ? plural(nombres.length, 'host name') : 'skipped'} · open to your private networks`,
-                tone: 'warn',
-            },
+            : !openToPrivateNetworks(ajustes)
+                ? {
+                    label: 'Security',
+                    value: `${nombres.length > 0 ? countOf(nombres.length, 'host name') : 'no networks'} · password from every address`,
+                    tone: 'ok',
+                }
+                : {
+                    label: 'Security',
+                    value: `${nombres.length > 0 ? countOf(nombres.length, 'host name') : 'skipped'} · open to your private networks`,
+                    tone: 'warn',
+                },
         {
             label: 'LRCLIB',
             value: servidores(ajustes.lrclib_mirrors, ajustes.lrclib_base_url),

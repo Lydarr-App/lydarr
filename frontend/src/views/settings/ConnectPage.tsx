@@ -11,6 +11,7 @@ import { useMoment } from '../../hooks/useMoment';
 import { href } from '../../router';
 import type { Row } from './definicion';
 import { Field } from './Field';
+import { countOf } from '../../services/cifras';
 interface Props {
     settings: Settings & Record<string, unknown>;
     onChange: (key: string, value: unknown) => void;
@@ -177,7 +178,7 @@ export function ConnectPage({ settings, onChange, onboarding = false, test }: Pr
         <div className="card-foot connect-foot">
           {(fallo ?? falloDelTest) ? (<span className="preview-warn connect-result">{fallo ?? falloDelTest}</span>) : conectado ? (<span className="connect-result connect-ok mono">
               {secciones.version ? `Plex ${secciones.version} · ` : ''}
-              {musica.length} music librar{musica.length === 1 ? 'y' : 'ies'}
+              {countOf(musica.length, 'music library', 'music libraries')}
             </span>) : (<span className="modal-note connect-result">
               Test asks Plex for its libraries with the address and token above. Testing
               saves nothing.

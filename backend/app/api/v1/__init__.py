@@ -16,9 +16,12 @@ from app.api.v1 import (
     descartes,
     letra_incrustada,
     letras,
+    novedades,
     plex,
     primera_partida,
     registro,
+    reproduccion,
+    respaldos,
     sistema,
 )
 
@@ -40,6 +43,9 @@ router.include_router(coleccion.router)
 router.include_router(conexion.router)
 router.include_router(letras.router)
 router.include_router(letra_incrustada.router)
+router.include_router(novedades.router)
 router.include_router(registro.router)
+router.include_router(reproduccion.router)
+router.include_router(respaldos.router)
 router.include_router(sistema.router)
 __all__ = ["router"]

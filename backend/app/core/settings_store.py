@@ -38,6 +38,7 @@ class AppSettings:
     lidarr_timeout_s: float = 30.0
     lidarr_retries: int = 3
     lidarr_retry_backoff_s: float = 1.0
+    sync_incomplete_red_after_h: int = 24
     lidarr_probe_timeout_s: float = 5.0
     lidarr_probe_interval_s: int = 60
     disk_space_timeout_s: float = 10.0
@@ -54,9 +55,16 @@ class AppSettings:
         "wma",
         "aac",
         "aiff",
+        "aif",
+        "aifc",
+        "wave",
         "ape",
+        "wv",
+        "dsf",
+        "dff",
     )
     excluded_folders: tuple[str, ...] = ("lost+found", "@eaDir", ".stfolder")
+    hygiene_kept_names: tuple[str, ...] = ()
     missing_files_alarm_pct: float = 10.0
     missing_scans_before_recycle: int = 2
     root_probe_attempts: int = 3
@@ -75,6 +83,10 @@ class AppSettings:
     tags_max_count: int = 200
     tag_value_max_chars: int = 4000
     mtime_tolerance_s: float = 1.0
+    transcode_opus_max_kbps: int = 160
+    transcode_max_copies: int = 5
+    transcode_timeout_s: int = 600
+    transcode_lease_s: int = 900
     lrclib_base_url: str = "https://lrclib.net"
     lrclib_mirrors: tuple[str, ...] = ()
     lrclib_request_delay_ms: int = 300
@@ -119,6 +131,9 @@ class AppSettings:
     upgrade_plain_to_synced: bool = True
     plain_upgrade_retry_days: int = 30
     artist_aliases_max: int = 10
+    alias_hint_min_songs: int = 3
+    alias_hint_min_pct: int = 20
+    alias_lookup_songs_max: int = 20
     medley_markers: tuple[str, ...] = ("medley", " / ", " + ")
     lyric_filler_words: tuple[str, ...] = ("instrumental",)
     lidarr_sync_interval_s: int = 3600
@@ -243,6 +258,11 @@ def _normalize(name: str, value: Any) -> Any:
         return value.strip().lower()
     if name in _URLS and isinstance(value, str):
         return value.strip().rstrip("/")
+    if name == "hygiene_kept_names" and isinstance(value, (list, tuple)):
+        limpios = (
+            item.strip().lower() if isinstance(item, str) else item for item in value
+        )
+        return list(dict.fromkeys((item for item in limpios if item != "")))
     if name == "audio_extensions" and isinstance(value, (str, list, tuple)):
         partes = value.split(",") if isinstance(value, str) else value
         limpias = (str(parte).strip().lower().lstrip(".") for parte in partes)
@@ -291,19 +311,49 @@ def folder_name_problem(value: Any) -> str | None:
     return None
 
 
+MAX_KEPT_NAMES = 500
+_MAX_FILE_NAME = 255
+
+
+def kept_names_problem(value: Any) -> str | None:
+    if not isinstance(value, (list, tuple)):
+        return "must be a list of file names"
+    if len(value) > MAX_KEPT_NAMES:
+        return f"keeps at most {MAX_KEPT_NAMES} names, and this has {len(value)}"
+    for nombre in value:
+        if not isinstance(nombre, str):
+            return "every name must be text"
+        if nombre in {"", ".", ".."}:
+            return "a name cannot be empty, '.' or '..'"
+        if len(nombre) > _MAX_FILE_NAME:
+            return f"a name is at most {_MAX_FILE_NAME} characters long"
+        if (
+            "/" in nombre
+            or "\\" in nombre
+            or any((unicodedata.category(c) in _NO_CABE_EN_XML for c in nombre))
+        ):
+            return "every name must be a single file name, without / or \\ and without control characters"
+    return None
+
+
 _TRAMO_DE_URL = re.compile("[A-Za-z0-9._~-]+")
 
 
 def url_base_problem(value: Any) -> str | None:
     if not isinstance(value, str):
         return "must be text"
-    limpio = value.strip().strip("/")
+    limpio = mounted_url_base(value)
     if not limpio:
         return None
-    for tramo in limpio.split("/"):
+    for tramo in limpio[1:].split("/"):
         if tramo in {"", ".", ".."} or not _TRAMO_DE_URL.fullmatch(tramo):
             return "must be path segments with letters, digits, '.', '_', '~' or '-'"
     return None
+
+
+def mounted_url_base(value: str) -> str:
+    limpio = value.strip().strip("/")
+    return f"/{limpio}" if limpio else ""
 
 
 LYRICS_STAGES = (1, 2, 3, 4)
@@ -318,9 +368,30 @@ _RANGES: dict[str, tuple[float, float, str | tuple[str | None, str | None] | Non
     "plex_request_delay_ms": (0, 10000, None),
     "lidarr_retries": (0, 10, None),
     "lidarr_retry_backoff_s": (0, 60, None),
+    "sync_incomplete_red_after_h": (
+        1,
+        720,
+        "the sync runs every hour, so less than one hour would turn it red at once",
+    ),
     "lidarr_probe_timeout_s": (0.5, 60, None),
     "lidarr_probe_interval_s": (10, 3600, None),
     "disk_space_timeout_s": (1, 120, None),
+    "transcode_opus_max_kbps": (
+        32,
+        512,
+        "Opus below 32 kbps loses what you need to judge a version, and 512 is its top",
+    ),
+    "transcode_max_copies": (1, 50, None),
+    "transcode_timeout_s": (
+        30,
+        7200,
+        "a one-hour WMA mix takes about a minute; under 30 seconds cuts normal tracks",
+    ),
+    "transcode_lease_s": (
+        60,
+        86400,
+        "the player renews it every half minute, so less than a minute can delete a copy in use",
+    ),
     "shutdown_grace_s": (
         0.5,
         9,
@@ -416,6 +487,20 @@ _RANGES: dict[str, tuple[float, float, str | tuple[str | None, str | None] | Non
         1,
         100,
         "Each alias repeats the search for every song of that artist without lyrics.",
+    ),
+    "alias_hint_min_songs": (
+        2,
+        1000,
+        ("A name has to repeat in two songs to be suggested.", None),
+    ),
+    "alias_hint_min_pct": (0, 100, None),
+    "alias_lookup_songs_max": (
+        2,
+        100,
+        (
+            "A name has to repeat in two songs to be suggested.",
+            "Each song is one request to every LRCLIB server.",
+        ),
     ),
     "lrc_max_size_kb": (
         1,
@@ -552,6 +637,10 @@ def path_problem(path: str, etiqueta: str = "path", *, tope: int = 1024) -> str 
         return f"The {etiqueta} cannot be empty."
     if "\x00" in path:
         return f"The {etiqueta} contains a null byte."
+    try:
+        path.encode()
+    except UnicodeEncodeError:
+        return f"The {etiqueta} contains characters that are not valid text."
     if len(path) > tope:
         return f"That {etiqueta} is {len(path)} characters long. The most is {tope}."
     if not path.startswith("/"):
@@ -753,11 +842,14 @@ def bind_address_fell_back() -> str | None:
     if _BIND_FELL_BACK is not None:
         return _BIND_FELL_BACK
     host = _HOST
-    if host is not None:
-        for problema in host.problems:
-            if problema.startswith("BindAddress:"):
-                return problema
-    return None
+    return None if host is None else host.problem_by_setting.get("bind_address")
+
+
+def bind_address_at_startup(value: str) -> tuple[str, str | None]:
+    problema = bind_address_problem(value)
+    if problema is None:
+        return (value.strip(), None)
+    return (_DEFAULTS.bind_address, problema)
 
 
 def bind_address_host(value: str) -> str:
@@ -803,6 +895,8 @@ def _rejected(name: str, value: Any) -> str | None:
     if name == "url_base" and (problema := url_base_problem(value)):
         return f"{name} {problema}."
     if name == "audio_extensions" and (problema := audio_extensions_problem(value)):
+        return f"{name}: {problema}"
+    if name == "hygiene_kept_names" and (problema := kept_names_problem(value)):
         return f"{name}: {problema}"
     if (
         name == "instance_name"
@@ -1024,18 +1118,29 @@ def _raices_del_cambio(resultante: AppSettings) -> list[str]:
 def _carpetas_problem(
     resultante: AppSettings, *, resolver: bool
 ) -> tuple[str, str] | None:
-    from app.services.rutas import lydarr_data_within, own_folder_problem
+    from app.services.rutas import (
+        lydarr_data_within,
+        nested_own_folder,
+        own_folder_problem,
+        unusable_folder_reason,
+    )
+
+    def _motivo(carpeta: str, problema: str) -> tuple[str, str]:
+        return (carpeta, unusable_folder_reason(carpeta) if resolver else problema)
 
     for carpeta in resultante.own_root_folders:
         if isinstance(carpeta, str):
             problema = own_folder_problem(carpeta, resultante, resolver=resolver)
             if problema is not None:
-                return (carpeta, problema)
+                return _motivo(carpeta, problema)
+    anidada = nested_own_folder(resultante.own_root_folders, resolver=resolver)
+    if anidada is not None:
+        return anidada
     for _origen, destino in resultante.path_mappings:
         if isinstance(destino, str) and destino.strip():
             problema = lydarr_data_within(destino, resolver=resolver)
             if problema is not None:
-                return (destino, problema)
+                return _motivo(destino, problema)
     return None
 
 
@@ -1055,10 +1160,8 @@ def own_folders_resolved_problem(changes: Mapping[str, Any]) -> str | None:
     resultante = _resultante(changes)
     if resultante is None:
         return None
-    from app.services.rutas import unusable_folder_reason
-
     rechazo = _carpetas_problem(resultante, resolver=True)
-    return None if rechazo is None else unusable_folder_reason(rechazo[0])
+    return None if rechazo is None else rechazo[1]
 
 
 async def save_recycle_enabled(session: Any, enabled: bool) -> AppSettings:
@@ -1251,6 +1354,8 @@ def _build(stored: Mapping[str, Any]) -> AppSettings:
                 raise ValueError(key)
             if key == "url_base" and url_base_problem(changes[key]):
                 raise ValueError(key)
+            if key == "hygiene_kept_names" and kept_names_problem(changes[key]):
+                raise ValueError(key)
         except (ValueError, TypeError):
             changes.pop(key, None)
             from app.core.registro import get_logger
@@ -1357,7 +1462,12 @@ def audio_extensions_fell_back_on_load() -> tuple[str, ...]:
 
 def audio_extensions_notice(fuera: tuple[str, ...]) -> dict[str, list[str]]:
     return {
-        "ignored": [e[:_LARGO_DE_EXTENSION] for e in fuera[:_EXTENSIONES_NOMBRADAS]]
+        "ignored": [
+            "".join((c for c in e if unicodedata.category(c) not in ("Cc", "Cf")))[
+                :_LARGO_DE_EXTENSION
+            ]
+            for e in fuera[:_EXTENSIONES_NOMBRADAS]
+        ]
     }
 
 
@@ -1378,6 +1488,14 @@ def lrclib_fell_back_on_load() -> tuple[str, ...]:
 _SEED_WIDENED_ACCESS: set[str] = set()
 
 
+def note_widened_access_seed(field_name: str) -> None:
+    _SEED_WIDENED_ACCESS.add(field_name)
+
+
+def factory_value(name: str) -> Any:
+    return getattr(_DEFAULTS, name)
+
+
 def widened_access_on_load() -> tuple[str, ...]:
     return tuple(sorted({*_FALLBACK_WIDENED_ACCESS, *_SEED_WIDENED_ACCESS}))
 
@@ -1388,7 +1506,7 @@ _FALSO = frozenset({"0", "false", "no", "off", "n", "f", "disabled", "disable"})
 
 def _coerce(value: Any, default: Any) -> Any:
     if value is None:
-        raise ValueError("cannot be empty. Remove the setting to go back to default")
+        raise ValueError("cannot be empty")
     if isinstance(default, tuple):
         if isinstance(value, str):
             parts = [part.strip() for part in value.split(",")]
@@ -1550,6 +1668,7 @@ async def save_host_settings(changes: Mapping[str, Any]) -> AppSettings:
     _HOST = HostConfig(
         values={**anteriores, **normales},
         problems=releido.problems if releido is not None else (),
+        problem_by_setting=releido.problem_by_setting if releido is not None else {},
         closed=releido.closed if releido is not None else False,
     )
     vigentes = {**normales}

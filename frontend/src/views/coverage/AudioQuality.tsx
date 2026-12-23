@@ -15,10 +15,9 @@ import { humanSize } from '../../services/tamano';
 import { escalones, GAMA, peorTramo, ROJO, SIN_SITIO, sueloDeReemplazo, type WorldQuality } from './calidad';
 import { type FilaDeMejora, Mejoras } from './Mejoras';
 import { corto, MEJORAS_RECIENTES, periodo, TODO, trazar } from './serie';
-import { formatCount } from '../../services/cifras';
+import { countOf, formatCount } from '../../services/cifras';
 import { qualityShort } from '../../services/calidadAudio';
 const f = (n: number) => formatCount(n);
-const plural = (n: number, una: string, varias = `${una}s`) => `${f(n)} ${n === 1 ? una : varias}`;
 export interface AudioQuality {
     files_total: number;
     both_worlds: WorldQuality;
@@ -88,7 +87,7 @@ export function AudioQuality({ quality, needsYou, freshness, onNeedsYou, onChang
             <span className="cov-hero-n" title={fuente}>
               {dos.files_total ? `${((dos.lossless / dos.files_total) * 100).toFixed(1)}%` : '—'}
             </span>
-            <span className="cov-hero-label">of your {f(dos.files_total)} tracks are lossless</span>
+            <span className="cov-hero-label">of your {countOf(dos.files_total, 'track')} are lossless</span>
           </div>
           <StackBar segments={cabecera}/>
           <Legend segments={cabecera}/>
@@ -100,7 +99,7 @@ export function AudioQuality({ quality, needsYou, freshness, onNeedsYou, onChang
         {(sueltos > 0 || ilegibles > 0 || sinCatalogar.length > 0) && (<div className="pan-foot" style={{ margin: 0, padding: '0 18px 14px' }}>
             {(sueltos > 0 || ilegibles > 0) && (<>
                 {[
-                    sueltos ? `The ${plural(sueltos, 'loose file')}` : '',
+                    sueltos ? `The ${countOf(sueltos, 'loose file')}` : '',
                     ilegibles ? `${sueltos ? 'the' : 'The'} ${f(ilegibles)} that could not be read` : '',
                 ]
                     .filter(Boolean)
@@ -113,7 +112,7 @@ export function AudioQuality({ quality, needsYou, freshness, onNeedsYou, onChang
             
             {sinCatalogar.length > 0 && (<div className="note note-warn" style={{ marginTop: 8 }}>
                 <strong>
-                  Lidarr manages {f(sinCatalogar.reduce((n, i) => n + i.files, 0))} files Lydarr is not
+                  Lidarr manages {countOf(sinCatalogar.reduce((n, i) => n + i.files, 0), 'file')} Lydarr is not
                   cataloguing
                 </strong>{' '}
                 ({sinCatalogar.map((i) => `.${i.extension}`).join(', ')}). They get no lyrics and do not
@@ -136,7 +135,7 @@ export function AudioQuality({ quality, needsYou, freshness, onNeedsYou, onChang
       </section>
 
       
-      {celda && pista === null && (<PagedModal<CellFile> title={`${celda.nombre} · ${khz(celda.rate)} kHz`} count={(total) => plural(total, 'file')} url={(offset, limit) => `/api/v1/coverage/quality-cell?row=${encodeURIComponent(celda.fila.key)}&rate=${celda.rate}&offset=${offset}&limit=${limit}`} offset={celda.desde} onOffset={(desde) => setCelda({ ...celda, desde })} head={['Track', 'Artist · album', 'Path']} row={(r) => (<tr className="table-row is-clickable" key={r.file_id} onClick={() => setPista(r.file_id)}>
+      {celda && pista === null && (<PagedModal<CellFile> title={`${celda.nombre} · ${khz(celda.rate)} kHz`} count={(total) => countOf(total, 'file')} url={(offset, limit) => `/api/v1/coverage/quality-cell?row=${encodeURIComponent(celda.fila.key)}&rate=${celda.rate}&offset=${offset}&limit=${limit}`} offset={celda.desde} onOffset={(desde) => setCelda({ ...celda, desde })} head={['Track', 'Artist · album', 'Path']} row={(r) => (<tr className="table-row is-clickable" key={r.file_id} onClick={() => setPista(r.file_id)}>
               <td style={{ whiteSpace: 'nowrap' }}>
                 <WorldName world={r.world}>{r.track ?? '—'}</WorldName>
               </td>
@@ -211,7 +210,7 @@ function ColumnaDeMundo({ nombre, color, tono, w, ilegibles, corte, peores, fuen
         </div>
         
         {ilegibles > 0 && (<div className="cov-note">
-            Includes {plural(ilegibles, 'file')} that could not be read, so the formats add up to more
+            Includes {countOf(ilegibles, 'file')} that could not be read, so the formats add up to more
             than the {f(w.files_total)} above.
           </div>)}
       </div>
@@ -319,7 +318,7 @@ function MejorasDeCalidad({ floors }: {
             ...m.by_world.lidarr.items.map((a) => ({
                 key: `a${a.album_id}`,
                 que: a.album,
-                quien: `${a.artist} · album · ${plural(a.tracks, 'track')}`,
+                quien: `${a.artist} · album · ${countOf(a.tracks, 'track')}`,
                 titulo: a.mixed ? 'Not every track went the same way; this is the most common.' : undefined,
                 de: calidadCorta(a.from, floors),
                 a: calidadCorta(a.to, floors),
@@ -339,8 +338,8 @@ function MejorasDeCalidad({ floors }: {
         : [];
     const partes = m
         ? [
-            m.by_world.lidarr.albums ? plural(m.by_world.lidarr.albums, 'album') : '',
-            m.by_world.own.tracks ? plural(m.by_world.own.tracks, 'track') : '',
+            m.by_world.lidarr.albums ? countOf(m.by_world.lidarr.albums, 'album') : '',
+            m.by_world.own.tracks ? countOf(m.by_world.own.tracks, 'track') : '',
             m.loose ? `${f(m.loose)} loose` : '',
         ].filter(Boolean)
         : [];

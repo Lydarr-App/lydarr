@@ -35,6 +35,14 @@ def _limpio(valor: str, campo: str) -> tuple[str, str]:
     return (texto, norma)
 
 
+def usable_name(valor: str) -> bool:
+    try:
+        _limpio(valor, "alias")
+    except AliasError:
+        return False
+    return True
+
+
 async def aliases_for(session: AsyncSession, artist: str) -> list[str]:
     norma = normalize_text(artist or "")
     if not norma:

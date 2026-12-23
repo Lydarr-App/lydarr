@@ -1,4 +1,5 @@
 import { api } from '../api/client';
+import { countOf } from '../services/cifras';
 export interface ArtistAlias {
     id: number;
     artist: string;
@@ -14,6 +15,18 @@ export interface AliasSaved {
 export function saveAlias(artist: string, alias: string): Promise<AliasSaved> {
     return api.post<AliasSaved>('/api/v1/artist-aliases', { artist, alias, search: true });
 }
+interface OtherName {
+    name: string;
+    songs: number;
+    titles: string[];
+}
+export interface OtherNames {
+    looked_at: number;
+    names: OtherName[];
+}
+export function lookForOtherNames(artistId: number): Promise<OtherNames> {
+    return api.post<OtherNames>(`/api/v1/artists/${artistId}/other-names`);
+}
 export function sourceLabel(source: string): string {
     if (source === 'manual')
         return 'added by you';
@@ -21,8 +34,8 @@ export function sourceLabel(source: string): string {
         return 'from MusicBrainz';
     return source;
 }
-function canciones(n: number): string {
-    return n === 1 ? '1 song' : `${n} songs`;
+export function canciones(n: number): string {
+    return countOf(n, 'song');
 }
 export function aliasSavedText(r: AliasSaved): string {
     const { artist, alias } = r.alias;

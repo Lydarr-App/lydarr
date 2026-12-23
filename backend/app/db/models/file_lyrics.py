@@ -22,6 +22,7 @@ class FileLyrics(Base, TimestampMixin):
     lrc_path: Mapped[str | None] = mapped_column(String(1024), unique=True)
     lrc_path_lower: Mapped[str | None] = mapped_column(String(1024), unique=True)
     pending_write: Mapped[bool] = mapped_column(default=False, index=True)
+    retire_file: Mapped[bool] = mapped_column(default=False, server_default="0")
     content_hash: Mapped[str | None] = mapped_column(String(64))
     lrc_tool: Mapped[str | None] = mapped_column(String(50), index=True)
     lrc_tool_version: Mapped[str | None] = mapped_column(String(50))

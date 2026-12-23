@@ -1,4 +1,5 @@
 from __future__ import annotations
+from datetime import timedelta
 from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,10 +18,13 @@ async def raise_message(
     level: MessageLevel = MessageLevel.WARNING,
     detail: dict[str, Any] | None = None,
     detection: bool = True,
+    red_after: timedelta | None = None,
 ) -> Message:
     detail = mask_detail(detail)
     existing = await session.scalar(select(Message).where(Message.key == key))
     if existing is not None:
+        if red_after is not None and utcnow() - existing.created_at >= red_after:
+            level = MessageLevel.ERROR
         subio = _RANK[level] > _RANK[existing.level]
         existing.level = level
         existing.detail = detail

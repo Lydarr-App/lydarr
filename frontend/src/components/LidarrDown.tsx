@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api/client';
 import type { Circuit } from '../api/types';
-import { anyRunning, PROBE_LOCKS, useRunningTasks } from '../hooks/useRunningTasks';
+import { anyRunning, PROBE_LOCKS, TASK_CHECK_LIDARR, useRunningTasks } from '../hooks/useRunningTasks';
 export function LidarrDown({ circuit, onRetried, }: {
     circuit: Circuit;
     onRetried: () => void;
@@ -11,7 +11,7 @@ export function LidarrDown({ circuit, onRetried, }: {
     async function retry() {
         setBusy(true);
         try {
-            await api.post('/api/v1/tasks/check_lidarr/run');
+            await api.post(`/api/v1/tasks/${TASK_CHECK_LIDARR}/run`);
         }
         catch {
         }

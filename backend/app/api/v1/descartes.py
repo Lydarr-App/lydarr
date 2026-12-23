@@ -1,18 +1,15 @@
 import asyncio
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from app.api.deps import BATCH_MAX, Session, sort_column
-from app.core.planificador import build_schedule
 from app.core.settings_store import get_app_settings, save_recycle_enabled
 from app.db.base import RowId
 from app.db.enums import ON_DISK
 from app.db.models import DiscardedFile, File
-from app.processes import p7_mantenimiento as p7
 from app.services import descartes
 from app.services.lrc import LYRIC_SUFFIXES
 from app.services.orden import sorted_unknown_last
@@ -24,26 +21,6 @@ from app.services.reciclaje import (
 )
 
 router = APIRouter(tags=["discarded"])
-
-
-@dataclass(frozen=True, slots=True)
-class _Limpieza:
-    enabled: bool
-    plazo: int
-
-
-def _la_limpieza() -> _Limpieza | None:
-    madre, _cadencia = p7.SUBTASKS[p7.TASK_CLEAN_RECYCLE]
-    settings = get_app_settings()
-    for tarea in build_schedule():
-        if tarea.name == madre:
-            return _Limpieza(
-                enabled=tarea.enabled
-                and tarea.allowed_by_environment
-                and (p7.TASK_CLEAN_RECYCLE not in settings.disabled_tasks),
-                plazo=settings.recycle_retention_days,
-            )
-    return None
 
 
 def _carpeta_de(ruta: str) -> str:
@@ -77,7 +54,7 @@ async def list_discarded(
     session: Session, sort: str = "name", desc: bool = False
 ) -> dict[str, Any]:
     sort_column(sort, _ORDENES)
-    limpieza = _la_limpieza()
+    retencion = descartes.bin_retention_days()
     entradas = await descartes.listing(session)
     vacias = await descartes.empty_folders()
     audio = frozenset(get_app_settings().audio_extensions)
@@ -93,6 +70,7 @@ async def list_discarded(
             "size": entrada.size,
             "registered": entrada.registered,
             "kind": _tipo(entrada.discarded_path, audio),
+            "reason": entrada.reason,
         }
         for entrada in entradas
     ] + [
@@ -104,6 +82,7 @@ async def list_discarded(
             "discarded_at": None,
             "size": None,
             "registered": False,
+            "reason": None,
             "empty_folder": True,
         }
         for carpeta in vacias
@@ -115,9 +94,7 @@ async def list_discarded(
         "total": len(entradas),
         "total_bytes": sum((entrada.size or 0 for entrada in entradas)),
         "kinds": {tipo: tipos[tipo] for tipo in ("lyric", "audio", "other")},
-        "retention_days": None
-        if limpieza is None or not limpieza.enabled
-        else limpieza.plazo,
+        "retention_days": retencion,
     }
 
 

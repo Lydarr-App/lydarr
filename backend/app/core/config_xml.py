@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from app.core.red import network_list
 from app.core.settings_store import HOST_FIELDS, parse_setting, setting_problem
 from app.services import presencia
 
@@ -35,6 +36,7 @@ ACCESS_ELEMENTS = frozenset(
 _AUTH_REQUIRED = {"DisabledForLocalAddresses": "except_local", "Enabled": "always"}
 _AUTH_METHOD = "Forms"
 MAX_BYTES = 64 * 1024
+MAX_DEPTH = 32
 _ESCRITOR = threading.Lock()
 
 
@@ -46,6 +48,7 @@ class ConfigXmlError(Exception):
 class HostConfig:
     values: dict[str, Any] = field(default_factory=dict)
     problems: tuple[str, ...] = ()
+    problem_by_setting: dict[str, str] = field(default_factory=dict)
     closed: bool = False
     unreadable: bool = False
 
@@ -55,8 +58,24 @@ def _sin_dtd(texto: bytes) -> ET.Element:
     def con_doctype(*_: object) -> None:
         raise ConfigXmlError("config.xml cannot declare a DOCTYPE.")
 
+    nivel = 0
+
+    def abre(*_: object) -> None:
+        nonlocal nivel
+        nivel += 1
+        if nivel > MAX_DEPTH:
+            raise ConfigXmlError(
+                f"config.xml nests elements more than {MAX_DEPTH} levels deep."
+            )
+
+    def cierra(*_: object) -> None:
+        nonlocal nivel
+        nivel -= 1
+
     explorador = pyexpat.ParserCreate()
     explorador.StartDoctypeDeclHandler = con_doctype
+    explorador.StartElementHandler = abre
+    explorador.EndElementHandler = cierra
     try:
         explorador.Parse(texto, True)
         analizador = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
@@ -89,7 +108,7 @@ def _valor(elemento: str, texto: str) -> tuple[Any, str | None]:
             return (None, f"{elemento} has to be {opciones}.")
         crudo = _AUTH_REQUIRED[crudo]
     elif elemento == "TrustedNetworks":
-        crudo = [parte.strip() for parte in crudo.split(",") if parte.strip()]
+        crudo = network_list(crudo)
     valor, problema = parse_setting(ajuste, crudo)
     return (valor, None if problema is None else f"{elemento}: {problema}")
 
@@ -103,6 +122,7 @@ def read_config_xml(path: Path) -> HostConfig | None:
         return HostConfig(problems=(str(error),), closed=True, unreadable=True)
     valores: dict[str, Any] = {}
     problemas: list[str] = []
+    por_ajuste: dict[str, str] = {}
     cerrado = False
     for elemento in (*ELEMENTS, "AuthenticationMethod"):
         encontrados = raiz.findall(elemento)
@@ -120,10 +140,17 @@ def read_config_xml(path: Path) -> HostConfig | None:
                 valores[ELEMENTS[elemento]] = valor
         if problema is not None:
             problemas.append(problema)
+            if elemento in ELEMENTS:
+                por_ajuste[ELEMENTS[elemento]] = problema
             cerrado = cerrado or elemento in ACCESS_ELEMENTS
     if cerrado:
         valores["auth_method"] = "always"
-    return HostConfig(values=valores, problems=tuple(problemas), closed=cerrado)
+    return HostConfig(
+        values=valores,
+        problems=tuple(problemas),
+        problem_by_setting=por_ajuste,
+        closed=cerrado,
+    )
 
 
 def _texto(ajuste: str, valor: Any) -> str:
@@ -158,13 +185,14 @@ def write_config_xml(path: Path, changes: Mapping[str, Any]) -> None:
         contenido = ET.tostring(raiz, encoding="utf-8") + b"\n"
         modo = path.stat().st_mode & 4095 if existe else 384
         temporal = path.with_name(f".{path.name}.tmp")
-        descriptor = os.open(temporal, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, modo)
+        temporal.unlink(missing_ok=True)
+        descriptor = os.open(temporal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, modo)
         try:
             with os.fdopen(descriptor, "wb") as archivo:
+                os.fchmod(archivo.fileno(), modo)
                 archivo.write(contenido)
                 archivo.flush()
                 os.fsync(archivo.fileno())
-            os.chmod(temporal, modo)
             os.replace(temporal, path)
         except BaseException:
             temporal.unlink(missing_ok=True)

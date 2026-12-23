@@ -1,26 +1,26 @@
 from __future__ import annotations
 import asyncio
 import unicodedata
-from pathlib import Path
 from typing import Any
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.registro import get_logger
 from app.db.base import utcnow
 from app.db.enums import (
     NO_LYDARR_LYRIC,
     ActionType,
+    DiscardReason,
     EntityType,
     LyricsSource,
     LyricsStatus,
 )
-from app.db.models import File, FileLyrics, Lyrics
+from app.db.models import DiscardedFile, File, FileLyrics, Lyrics
 from app.processes import p6_escritura
-from app.services import lrc_ajeno
+from app.processes.p4_letras import lyric_by_identity, lyric_identity_of
+from app.services import descartes, lrc_ajeno
 from app.services.comparar_lrc import can_search_again
 from app.services.historial import record_action
 from app.services.lrc import ISSUE_DENSITY, parse_lrc, strip_lrc_header, txt_path_for
-from app.services.normalizacion import normalize_text, normalize_title
 from app.services.reciclaje import RecycleError, discard_file
 from app.services.rutas import PathValidationError, path_key, validate_within_root
 from app.services.tareas import TaskBusy
@@ -93,6 +93,14 @@ async def replace(session: AsyncSession, item: File) -> dict[str, Any]:
                 "The .txt is not under a root folder Lydarr can resolve, so nothing was changed."
             ) from error
         destino = str(apartado.to) if apartado.to else None
+        if destino is not None:
+            await descartes.record(
+                session,
+                origin=str(txt),
+                destination=destino,
+                reason=DiscardReason.FOREIGN_TXT,
+                file_id=item.id,
+            )
     else:
         destino = await _escribir_la_plana(session, item, link)
     item.foreign_txt_fingerprint = None
@@ -117,6 +125,7 @@ async def _escribir_la_plana(
 ) -> str | None:
     link.pending_write = True
     await session.commit()
+    ultima = await session.scalar(select(func.max(DiscardedFile.id))) or 0
     try:
         escrito = await p6_escritura.write_pending(
             file_ids=[item.id], replace_foreign=True
@@ -131,44 +140,46 @@ async def _escribir_la_plana(
         link.pending_write = False
         await session.commit()
         raise
-    if not escrito.written:
+    if not (escrito.written or escrito.unchanged):
         link.pending_write = False
         await session.commit()
         raise ForeignTxtError(
             "Lydarr could not write its lyric over this .txt, so nothing was changed. The logs say why."
         )
+    fila = await session.scalar(
+        select(DiscardedFile)
+        .where(
+            DiscardedFile.id > ultima,
+            DiscardedFile.origin_path == str(txt_path_for(item.path)),
+            DiscardedFile.reason == DiscardReason.REPLACED,
+        )
+        .order_by(DiscardedFile.id.desc())
+        .limit(1)
+    )
+    if fila is not None:
+        fila.reason = DiscardReason.FOREIGN_TXT
     return None
 
 
 async def _letra_nueva(session: AsyncSession, item: File) -> tuple[FileLyrics, Lyrics]:
-    if not item.tag_artist or not item.duration_s:
+    pedido = await lyric_identity_of(session, item)
+    if pedido is None:
         raise ForeignTxtError(
             "This file has no artist tag or no readable length, and Lydarr files every lyric under both. Fix its tags first."
         )
-    titulo = item.tag_title or Path(item.path).stem
-    identidad = (
-        normalize_text(item.tag_artist),
-        normalize_title(titulo),
-        int(round(item.duration_s)),
-    )
-    letra = await session.scalar(
-        select(Lyrics).where(
-            Lyrics.artist_norm == identidad[0],
-            Lyrics.title_norm == identidad[1],
-            Lyrics.duration_s == identidad[2],
-        )
-    )
+    letra = await lyric_by_identity(session, pedido.identity)
     if letra is not None and (letra.synced_content or letra.plain_content):
         raise SharedLyric(
             "Lydarr already has a lyric for this song. Compare them first: choosing this file would change it for every file that shares it."
         )
     if letra is None:
+        artist_norm, title_norm, duracion = pedido.identity
         letra = Lyrics(
-            artist_norm=identidad[0],
-            title_norm=identidad[1],
-            duration_s=identidad[2],
-            artist=item.tag_artist,
-            title=titulo,
+            artist_norm=artist_norm,
+            title_norm=title_norm,
+            duration_s=duracion,
+            artist=pedido.artist,
+            title=pedido.title,
             status=LyricsStatus.NOT_FOUND,
         )
         session.add(letra)
@@ -245,6 +256,7 @@ async def use(
         vinculo.lrc_path_lower = path_key(str(txt))
         vinculo.content_hash = huella
         vinculo.pending_write = False
+        vinculo.retire_file = False
         item.foreign_txt_fingerprint = None
     else:
         vinculo.pending_write = True

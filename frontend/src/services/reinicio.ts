@@ -4,9 +4,11 @@ interface Options {
     everyMs?: number;
     limitMs?: number;
     signal?: AbortSignal;
+    onDown?: () => void;
 }
-export async function waitForNewProcess(startedAt: () => Promise<string>, before: string, { everyMs = RESTART_POLL_MS, limitMs = RESTART_LIMIT_MS, signal }: Options = {}): Promise<boolean> {
+export async function waitForNewProcess(startedAt: () => Promise<string>, before: string, { everyMs = RESTART_POLL_MS, limitMs = RESTART_LIMIT_MS, signal, onDown }: Options = {}): Promise<boolean> {
     const inicio = Date.now();
+    let caido = false;
     while (Date.now() - inicio < limitMs) {
         await new Promise((resolve) => setTimeout(resolve, everyMs));
         if (signal?.aborted)
@@ -16,6 +18,10 @@ export async function waitForNewProcess(startedAt: () => Promise<string>, before
                 return true;
         }
         catch {
+            if (!caido) {
+                caido = true;
+                onDown?.();
+            }
         }
     }
     return false;

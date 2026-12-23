@@ -1,4 +1,5 @@
 from __future__ import annotations
+import errno
 import hashlib
 import os
 import re
@@ -10,7 +11,7 @@ from typing import Any
 from app import __version__
 from app.core.registro import get_logger
 from app.core.settings_store import get_app_settings
-from app.services import presencia
+from app.services import apertura
 from app.services.normalizacion import artist_matches, title_matches
 from app.services.rutas import path_key, readable_size
 
@@ -212,28 +213,36 @@ class LrcFile:
         return self.encoding_ok and self.line_endings_ok
 
 
-def readable_lrc(path: str | os.PathLike[str]) -> Path | None:
-    target = Path(path)
-    try:
-        if target.is_symlink() or not presencia.is_file(target):
-            return None
-    except OSError as error:
-        log.warning("Could not check %s: %s", target, error)
-        return None
+def read_lrc_bytes(
+    path: str | os.PathLike[str], *, within_root: bool = False
+) -> bytes | None:
     tope = get_app_settings().lrc_max_size_kb * 1024
     try:
-        size = target.stat().st_size
-    except OSError:
-        return None
-    if size > tope:
+        fd = apertura.open_regular(path, within_root=within_root, max_bytes=tope)
+    except apertura.TooLarge as error:
         log.warning(
             "Ignoring %r: %d bytes is over the %d KB limit for a lyric file",
-            str(target),
-            size,
+            str(path),
+            error.size,
             get_app_settings().lrc_max_size_kb,
         )
         return None
-    return target
+    except apertura.NotOpenable:
+        return None
+    except OSError as error:
+        if error.errno not in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR):
+            log.warning("Could not check %s: %s", path, error)
+        return None
+    try:
+        with os.fdopen(fd, "rb") as archivo:
+            datos = archivo.read(tope + 1)
+    except OSError as error:
+        log.warning("Could not read %s: %s", path, error)
+        return None
+    if len(datos) > tope:
+        log.warning("Ignoring %r: it grew past the lyric file limit", str(path))
+        return None
+    return datos
 
 
 def lrc_present(path: str | os.PathLike[str]) -> bool | None:
@@ -247,14 +256,13 @@ def lrc_present(path: str | os.PathLike[str]) -> bool | None:
     return True
 
 
-def read_lrc_detail(path: str | os.PathLike[str]) -> LrcFile | None:
-    target = readable_lrc(path)
-    if target is None:
+def read_lrc_detail(
+    path: str | os.PathLike[str], *, within_root: bool = False
+) -> LrcFile | None:
+    raw_bytes = read_lrc_bytes(path, within_root=within_root)
+    if raw_bytes is None:
         return None
-    try:
-        raw_bytes = target.read_bytes()
-    except OSError:
-        return None
+    target = Path(path)
     text: str | None = None
     if raw_bytes.startswith(b"\xef\xbb\xbf"):
         try:
@@ -488,6 +496,10 @@ def _confirm_written(target: Path, expected: int) -> None:
 
 def content_fingerprint(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def lyric_fingerprint(synced: str | None, plain: str | None) -> str:
+    return content_fingerprint(synced or plain or "")
 
 
 def acceptance_fingerprint(raw: str) -> str:

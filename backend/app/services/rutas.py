@@ -191,6 +191,41 @@ def own_folder_problem(
     return lydarr_data_within(folder, resolver=resolver)
 
 
+def nested_own_folder(
+    folders: Sequence[str], *, resolver: bool = True
+) -> tuple[str, str] | None:
+    formas = [(c, _formas(c, resolver)) for c in folders if isinstance(c, str)]
+    for interior, de_dentro in formas:
+        for exterior, de_fuera in formas:
+            if de_dentro & de_fuera:
+                continue
+            if not _contiene(de_fuera, de_dentro):
+                continue
+            if resolver:
+                return (
+                    interior,
+                    f"{interior} is inside another of your own folders once links are followed: everything under it is already part of your collection. Keep only the outer one.",
+                )
+            return (
+                interior,
+                f"{interior} is inside {exterior}, which is already one of your own folders: everything under it is already part of your collection. Keep only the outer one.",
+            )
+    return None
+
+
+def own_folder_offerable(folder: str) -> bool:
+    if own_folder_problem(folder) is not None:
+        return False
+    carpeta = comparable_forms(folder)
+    for propia in own_roots():
+        formas = comparable_forms(propia)
+        if carpeta & formas:
+            continue
+        if _se_cruzan(carpeta, formas):
+            return False
+    return True
+
+
 def lydarr_own_paths() -> tuple[Path, ...]:
     from app.core.config import get_settings
 
@@ -515,7 +550,9 @@ def _relative_to_prefix(path: str, prefix: str) -> str | None:
     return normalized[len(normalized_prefix) :].lstrip("/")
 
 
-_MEDIUM_FOLDER = re.compile("[A-Za-z]+ \\d{1,3}")
+_MEDIUM_FOLDER = re.compile(
+    "[A-Za-z]+ \\d{1,3}|[A-Za-z0-9][A-Za-z0-9 .\\-]*[A-Za-z] \\d{2,3}"
+)
 
 
 def is_medium_folder(name: str) -> bool:

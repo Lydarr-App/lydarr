@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession as Session
 from app.clients.lidarr import ArtistNotInLidarr
 from app.core.registro import get_logger
+from app.db.base import in_values
 from app.db.enums import HUMAN_SOURCES, ON_DISK, FileStatus
 from app.db.models import Album, Artist, File, FileLyrics, Lyrics, Track
 from app.db.session import session_scope
@@ -56,17 +57,19 @@ _STAGES = (
 
 
 async def refresh_pass(
-    sync: Callable[[], Awaitable[p1_sincronizacion.SyncResult]],
+    sync: Callable[[], Awaitable[p1_sincronizacion.SyncResult]] | None,
     *,
     folder: Callable[[Session], Awaitable[list[str] | None]] | None,
     what: str,
 ) -> dict[str, Any]:
     async with task_run(list(REFRESH_LOCKS)) as outcome:
-        _stage(1, what)
-        try:
-            sync_result = await sync()
-        except ArtistNotInLidarr as error:
-            raise ArtistGone(str(error)) from error
+        sync_result = None
+        if sync is not None:
+            _stage(1, what)
+            try:
+                sync_result = await sync()
+            except ArtistNotInLidarr as error:
+                raise ArtistGone(str(error)) from error
         destino: list[str] | None = None
         if folder is not None:
             async with session_scope() as session:
@@ -86,7 +89,7 @@ async def refresh_pass(
             _stage(4, destino[0] if destino else "the whole library")
             coverage = await p7_mantenimiento.capture_coverage()
         result: dict[str, Any] = {
-            "sync": sync_summary(sync_result),
+            "sync": None if sync_result is None else sync_summary(sync_result),
             "scan": {
                 "status": scan.status.value,
                 "files_seen": scan.files_seen,
@@ -174,7 +177,12 @@ async def search_files(
         restored = await p3_reconciliacion.requeue_missing_on_disk(file_ids)
         resolved = await p4_letras.resolve_lyrics(file_ids=file_ids, force=options)
         _search_stage(2, len(file_ids))
-        also = await p4_letras.propagate_to_same_recording(file_ids)
+        pedidos = set(file_ids)
+        also = [
+            f
+            for f in await p4_letras.propagate_to_same_recording(file_ids)
+            if f not in pedidos
+        ]
         _search_stage(3, len(file_ids) + len(also))
         manual = bool(options and options.replace_manual)
         written = await p6_escritura.write_pending(
@@ -227,7 +235,7 @@ async def _shared_lyrics(
                 select(Lyrics.id, Lyrics.source)
                 .add_columns(Lyrics.synced_content, Lyrics.plain_content)
                 .join(FileLyrics, FileLyrics.lyrics_id == Lyrics.id)
-                .where(FileLyrics.file_id.in_(list(file_ids)))
+                .where(in_values(FileLyrics.file_id, file_ids))
             )
         }
         if not estado:
@@ -237,7 +245,7 @@ async def _shared_lyrics(
             select(FileLyrics.lyrics_id, File.id, File.path, File.catalog_status)
             .join(File, File.id == FileLyrics.file_id)
             .where(
-                FileLyrics.lyrics_id.in_(list(estado)),
+                in_values(FileLyrics.lyrics_id, estado),
                 File.status == FileStatus.PRESENT,
             )
         ):
@@ -280,7 +288,7 @@ async def files_sharing_your_lyrics(file_ids: Sequence[int]) -> list[int]:
 async def _queue(file_ids: Sequence[int]) -> None:
     async with session_scope() as session:
         for link in await session.scalars(
-            select(FileLyrics).where(FileLyrics.file_id.in_(list(file_ids)))
+            select(FileLyrics).where(in_values(FileLyrics.file_id, file_ids))
         ):
             link.pending_write = True
 

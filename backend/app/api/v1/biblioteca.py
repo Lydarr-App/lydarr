@@ -9,16 +9,24 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import Integer, case, cast, func, select
 from sqlalchemy.orm import InstrumentedAttribute
-from app.api.deps import ArtistPagination, Pagination, Session, page_head, pct
+from app.api.deps import (
+    ArtistPagination,
+    Pagination,
+    Session,
+    lyrics_pct,
+    page_head,
+    pct,
+)
 from app.clients.lrclib import entry_url, server_label
 from app.core.registro import get_logger
-from app.core.settings_store import get_app_settings
-from app.db.base import RowId
+from app.core.settings_store import get_app_settings, save_app_settings
+from app.db.base import RowId, in_values
 from app.db.enums import (
     COVERED_LYRICS_STATUSES,
     ON_DISK,
     ActionType,
     CatalogStatus,
+    DiscardReason,
     EntityType,
     FileStatus,
     LyricsSource,
@@ -70,14 +78,16 @@ from app.services.lrc import (
     LrcFile,
     lrc_on_disk,
     lyric_file_for,
+    lyric_fingerprint,
     noted_issues,
+    read_lrc_bytes,
     read_lrc_detail,
-    readable_lrc,
     sort_verses,
     txt_path_for,
     validate_lrc,
 )
 from app.services.no_catalogados import uncataloged_reasons
+from app.services.otros_nombres import missing_lyrics_hint
 from app.services.problemas import (
     invalid_lrc_condition,
     length_unreadable_condition,
@@ -87,6 +97,7 @@ from app.services.rutas import (
     PathValidationError,
     album_folder_of,
     downed_roots,
+    is_medium_folder,
     is_own_root,
     path_key,
     root_of,
@@ -110,7 +121,6 @@ _WITH_LYRICS = tuple(COVERED_LYRICS_STATUSES)
 @dataclass
 class _LyricCounts:
     files_total: int = 0
-    with_lyrics: int = 0
     synced: int = 0
     plain: int = 0
     instrumental: int = 0
@@ -120,6 +130,14 @@ class _LyricCounts:
     retrying: int = 0
     settled: int = 0
     unsearched: int = 0
+
+    @property
+    def with_lyrics(self) -> int:
+        return self.synced + self.plain
+
+    @property
+    def coverage_pct(self) -> float:
+        return lyrics_pct(self.synced, self.plain, self.instrumental, self.files_total)
 
     @property
     def could_have_lyrics(self) -> int:
@@ -137,7 +155,6 @@ class _LyricCounts:
         self.files_total += total
         bucket = coverage_bucket(state)
         if bucket != "none":
-            self.with_lyrics += total
             setattr(self, bucket, getattr(self, bucket) + total)
         if expects_lrc_file(state):
             self.expected_on_disk += total
@@ -266,7 +283,7 @@ async def _lyric_counts_by(
     rows = await session.execute(
         consulta.outerjoin(FileLyrics, FileLyrics.file_id == File.id)
         .outerjoin(Lyrics, FileLyrics.lyrics_id == Lyrics.id)
-        .where(columna.in_(ids), File.status == FileStatus.PRESENT)
+        .where(in_values(columna, ids), File.status == FileStatus.PRESENT)
         .group_by(
             columna,
             Lyrics.status,
@@ -303,7 +320,7 @@ async def _catalog_counts_by_artist(
         )
         .select_from(Track)
         .join(Album, Track.album_id == Album.id)
-        .where(Album.artist_id.in_(artist_ids), Track.in_catalog.is_(True))
+        .where(in_values(Album.artist_id, artist_ids), Track.in_catalog.is_(True))
         .group_by(Album.artist_id)
     )
     return {
@@ -323,7 +340,7 @@ def _summary(
         "images": artist.images,
         "files_total": lyrics.files_total,
         "files_with_lyrics": lyrics.with_lyrics,
-        "coverage_pct": pct(lyrics.with_lyrics, lyrics.files_total),
+        "coverage_pct": lyrics.coverage_pct,
         "lyrics_expected_on_disk": lyrics.expected_on_disk,
         "lyrics_written": lyrics.written,
         "written_pct": pct(lyrics.written, lyrics.expected_on_disk),
@@ -356,8 +373,10 @@ async def get_artist(artist_id: RowId, session: Session) -> dict[str, Any]:
     ids = [album.id for album in albums]
     lyrics = await _lyric_counts_by_album(session, ids)
     catalog = await _catalog_counts_by_album(session, ids)
+    aviso = await missing_lyrics_hint(session, artist_id)
     return {
         **await _artist_summary(session, artist),
+        "alias_hint": aviso.as_json() if aviso else None,
         "mbid": artist.mbid,
         "path": artist.path,
         "genres": artist.genres,
@@ -390,7 +409,7 @@ async def _catalog_counts_by_album(
             func.count(Track.id),
             func.count(Track.id).filter(Track.has_file.is_(True)),
         )
-        .where(Track.album_id.in_(album_ids), Track.in_catalog.is_(True))
+        .where(in_values(Track.album_id, album_ids), Track.in_catalog.is_(True))
         .group_by(Track.album_id)
     )
     return {album_id: (total, with_file) for album_id, total, with_file in rows}
@@ -616,7 +635,7 @@ def _album_fields(
         "images": album.images,
         "files_total": files_total,
         "files_with_lyrics": with_lyrics,
-        "coverage_pct": pct(with_lyrics, files_total),
+        "coverage_pct": lyrics.coverage_pct,
         "lyrics_expected_on_disk": lyrics.expected_on_disk,
         "lyrics_written": lyrics.written,
         "written_pct": pct(lyrics.written, lyrics.expected_on_disk),
@@ -694,14 +713,14 @@ def _verses(text: str) -> list[str]:
 
 
 def _read_text(target: Path) -> str | None:
-    if readable_lrc(target) is None:
+    crudo = read_lrc_bytes(target, within_root=True)
+    if crudo is None:
         return None
     try:
-        return target.read_text(encoding="utf-8-sig")
+        texto = crudo.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return target.read_text(encoding="latin-1")
-    except OSError:
-        return None
+        texto = crudo.decode("latin-1")
+    return texto.replace("\r\n", "\n").replace("\r", "\n")
 
 
 @router.get(
@@ -829,7 +848,7 @@ async def list_problems(session: Session) -> dict[str, Any]:
     for file_id, lrc_path, synced in await session.execute(
         select(FileLyrics.file_id, FileLyrics.lrc_path, Lyrics.synced_content)
         .outerjoin(Lyrics, Lyrics.id == FileLyrics.lyrics_id)
-        .where(FileLyrics.file_id.in_([row.id for row in sin_usar]))
+        .where(in_values(FileLyrics.file_id, [row.id for row in sin_usar]))
     ):
         nombrada[file_id] = lrc_path
         if synced:
@@ -843,7 +862,7 @@ async def list_problems(session: Session) -> dict[str, Any]:
             Lyrics.synced_content.is_not(None) | Lyrics.plain_content.is_not(None),
         )
         .join(Lyrics, Lyrics.id == FileLyrics.lyrics_id)
-        .where(FileLyrics.file_id.in_([row.id for row in sin_usar]))
+        .where(in_values(FileLyrics.file_id, [row.id for row in sin_usar]))
     ):
         if con_contenido:
             con_letra_de_lydarr.add(file_id)
@@ -862,10 +881,10 @@ async def list_problems(session: Session) -> dict[str, Any]:
         for file_id, lrc_path, source in await session.execute(
             select(FileLyrics.file_id, FileLyrics.lrc_path, Lyrics.source)
             .outerjoin(Lyrics, FileLyrics.lyrics_id == Lyrics.id)
-            .where(FileLyrics.file_id.in_([row.id for row in invalid]))
+            .where(in_values(FileLyrics.file_id, [row.id for row in invalid]))
         ):
             lyric_of[file_id] = (lrc_path, source.value if source else None)
-    shelves = await higiene.shelves(session)
+    shelves, fuera = await higiene.shelves(session)
     dispersos = await dispersion.scattered(session)
     groups = await reported_groups(session)
     releases = await _releases_of(
@@ -952,6 +971,8 @@ async def list_problems(session: Session) -> dict[str, Any]:
             for row in invalid
         ],
         "hygiene": shelves,
+        "hygiene_kept_by_lidarr": fuera.by_lidarr,
+        "hygiene_kept_by_name": fuera.by_name,
         "scattered": dispersos,
     }
 
@@ -966,7 +987,7 @@ async def _releases_of(
         select(Track.id, Track.title, Album.title, Artist.name)
         .join(Album, Track.album_id == Album.id)
         .join(Artist, Album.artist_id == Artist.id)
-        .where(Track.id.in_(wanted))
+        .where(in_values(Track.id, wanted))
     )
     return {
         track_id: {"track": title, "album": album, "artist": artist}
@@ -1148,7 +1169,7 @@ def _path_parts(path: str) -> dict[str, str | None]:
         }
     nombre = partes[-1]
     hoja = partes[-2]
-    es_disco = bool(re.match("^[A-Za-z][A-Za-z ]* ?\\d{1,3}$", hoja))
+    es_disco = is_medium_folder(hoja)
     if es_disco and len(partes) == 4:
         return {
             "artistFolder": partes[0],
@@ -1213,7 +1234,7 @@ async def _lyric_detail(item: File, link: FileLyrics | None) -> LrcFile | None:
     except PathValidationError:
         log.error("Refused to inspect a lyric outside the library: %s", target)
         return None
-    return await asyncio.to_thread(read_lrc_detail, target)
+    return await asyncio.to_thread(read_lrc_detail, target, within_root=True)
 
 
 def _lrc_placement(item: File | None, link: Any) -> str | None:
@@ -1249,20 +1270,38 @@ def _lrclib_entry(lyric: Lyrics | None) -> dict[str, Any]:
 async def _dudas_zanjadas(session: Session, lyric: Lyrics | None) -> set[str]:
     if lyric is None:
         return set()
-    filas = await session.scalars(
-        select(ActionLog.detail).where(
-            ActionLog.action == ActionType.REVIEW_RESOLVED,
-            ActionLog.entity_type == EntityType.LYRICS,
-            ActionLog.entity_id == lyric.id,
+    filas = list(
+        await session.scalars(
+            select(ActionLog.detail)
+            .where(
+                ActionLog.action == ActionType.REVIEW_RESOLVED,
+                ActionLog.entity_type == EntityType.LYRICS,
+                ActionLog.entity_id == lyric.id,
+            )
+            .order_by(ActionLog.id)
         )
     )
-    return {
-        str(detalle["doubt"])
-        for detalle in filas
-        if isinstance(detalle, dict)
-        and detalle.get("decision") == "keep"
-        and detalle.get("doubt")
-    }
+    huella = lyric_fingerprint(lyric.synced_content, lyric.plain_content)
+    zanjadas: set[str] = set()
+    for orden, detalle in enumerate(filas):
+        if not (
+            isinstance(detalle, dict)
+            and detalle.get("decision") == "keep"
+            and detalle.get("doubt")
+        ):
+            continue
+        if "lyric_fingerprint" in detalle:
+            vigente = detalle["lyric_fingerprint"] == huella
+        else:
+            vigente = all(
+                (
+                    isinstance(despues, dict) and despues.get("decision") == "keep"
+                    for despues in filas[orden + 1 :]
+                )
+            )
+        if vigente:
+            zanjadas.add(str(detalle["doubt"]))
+    return zanjadas
 
 
 def _comprobaciones_de_version(
@@ -1360,10 +1399,39 @@ def _lyric_fields(
     }
 
 
+SET_ASIDE_MAX = 10000
+
+
 class ShelfRequest(BaseModel):
-    folders: list[Annotated[str, Field(min_length=1, max_length=1024)]] = Field(
-        min_length=1, max_length=256
-    )
+    files: list[RowId] = Field(min_length=1, max_length=SET_ASIDE_MAX)
+
+
+class KeepRequest(BaseModel):
+    id: RowId
+
+
+@router.post(
+    "/hygiene/keep", summary="Keep a file name next to music in Library hygiene"
+)
+async def keep_name(body: KeepRequest, session: Session) -> dict[str, Any]:
+    fila = await session.get(ForeignFile, body.id)
+    if fila is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "That file is no longer in Library hygiene. Scan the library and try again.",
+        )
+    nombre = Path(fila.path).name.lower()
+    actuales = get_app_settings().hygiene_kept_names
+    if nombre not in actuales:
+        try:
+            await save_app_settings(
+                session, {"hygiene_kept_names": [*actuales, nombre]}
+            )
+        except ValueError as error:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+        await session.commit()
+        log.info("Library hygiene: keeping files named %s next to music", nombre)
+    return {"name": nombre, "kept": list(get_app_settings().hygiene_kept_names)}
 
 
 async def _por_que_no_se_aparta(
@@ -1386,11 +1454,10 @@ async def _por_que_no_se_aparta(
     "/hygiene/set-aside", summary="Set aside what is not music from Lidarr's folders"
 )
 async def set_aside_shelf(body: ShelfRequest, session: Session) -> dict[str, Any]:
-    carpetas = [item.strip() for item in body.folders]
     filas = list(
         await session.scalars(
             select(ForeignFile)
-            .where(ForeignFile.folder_lower.in_([path_key(item) for item in carpetas]))
+            .where(in_values(ForeignFile.id, set(body.files)))
             .order_by(ForeignFile.path)
         )
     )
@@ -1399,9 +1466,14 @@ async def set_aside_shelf(body: ShelfRequest, session: Session) -> dict[str, Any
             status.HTTP_404_NOT_FOUND,
             "Lydarr has nothing of its own to set aside there.",
         )
-    no_se_apartan = await formatos.extensions_to_keep(session)
+    carpetas = sorted({str(Path(fila.path).parent) for fila in filas})
     apartados: list[dict[str, Any]] = []
     rechazados: list[dict[str, Any]] = []
+    fuera = await higiene.left_out(session, filas)
+    for fila in [fila for fila in filas if fila.path_lower in fuera]:
+        rechazados.append({"path": fila.path, "refused": "kept_next_to_music"})
+    filas = [fila for fila in filas if fila.path_lower not in fuera]
+    no_se_apartan = await formatos.extensions_to_keep(session)
     for fila in filas:
         motivo = await _por_que_no_se_aparta(session, fila, no_se_apartan)
         if motivo is not None:
@@ -1411,7 +1483,10 @@ async def set_aside_shelf(body: ShelfRequest, session: Session) -> dict[str, Any
             rechazados.append({"path": fila.path, "refused": motivo})
             continue
         hecho = await descartes.set_aside_unknown(
-            session, Path(fila.path), action=ActionType.FILE_RECYCLED
+            session,
+            Path(fila.path),
+            action=ActionType.FILE_RECYCLED,
+            reason=DiscardReason.HYGIENE,
         )
         if "refused" in hecho:
             rechazados.append(hecho)

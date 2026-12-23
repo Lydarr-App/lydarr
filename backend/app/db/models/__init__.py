@@ -1,6 +1,7 @@
 from app.db.models.action_log import ActionLog
 from app.db.models.album import Album
 from app.db.models.api_usage import ApiUsage
+from app.db.models.app_version import AppVersion
 from app.db.models.artist import Artist
 from app.db.models.artist_alias import ArtistAlias
 from app.db.models.coverage_snapshot import CoverageSnapshot
@@ -27,6 +28,7 @@ __all__ = [
     "Album",
     "ArtistAlias",
     "ApiUsage",
+    "AppVersion",
     "Artist",
     "CoverageSnapshot",
     "DiscardedFile",

@@ -7,6 +7,7 @@ import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { SignIn } from './components/SignIn';
 import { StatusBands } from './components/StatusBands';
+import { WhatsNewOnStart } from './components/WhatsNew';
 import { opensOnItsOwn } from './components/primeraPartida';
 import { useAccent } from './hooks/useAccent';
 import { useCollapsed } from './hooks/useCollapsed';
@@ -25,12 +26,9 @@ const HEALTH_REFRESH_MS = SONDEO_NORMAL_MS;
 export function App() {
     const route = useRoute();
     const session = useSession();
-    const accent = useAccent();
+    useAccent(session.authenticated);
     const [collapsed, toggleCollapsed] = useCollapsed();
     const health = useQuery<Health>(session.authenticated ? '/api/v1/health' : null, undefined, HEALTH_REFRESH_MS);
-    useEffect(() => {
-        document.documentElement.dataset.accent = accent;
-    }, [accent]);
     const setup = useQuery<SetupStatus>(session.authenticated ? '/api/v1/setup' : null, undefined, HEALTH_REFRESH_MS);
     useEffect(() => onMutation(setup.reload), [setup.reload]);
     const mirada = useRef(false);
@@ -84,7 +82,9 @@ export function App() {
           </ShellBoundary>
           <div className="app-main">
             <ShellBoundary>
-              <Header route={route}/>
+              <Header route={route} logOut={session.canSignOut
+                ? { username: session.username, onSignedOut: session.refresh }
+                : undefined}/>
               
               {health.error instanceof ApiError && health.error.status === 401 && (<div className="band band-warn" role="alert">
                   <span className="band-dot is-warn" aria-hidden="true"/>
@@ -107,6 +107,10 @@ export function App() {
             <main className={`app-view${isFullHeight(route) ? ' is-full' : ' quaver is-page'}`} data-view={route.segments[0] ?? ''}>
               <Boundary key={route.segments.join('/')}>{renderView(route)}</Boundary>
             </main>
+            
+            <ShellBoundary>
+              <WhatsNewOnStart />
+            </ShellBoundary>
           </div>
         </div>)}
         </RunningTasksContext>

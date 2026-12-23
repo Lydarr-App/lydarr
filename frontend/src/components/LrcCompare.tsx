@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { errorText, useAction } from '../hooks/useAction';
 import { useRecycleBin } from '../hooks/useRecycleBin';
-import { useEscape, useFocusTrap } from '../hooks/useVeil';
+import { Modal } from './Modal';
 import { type Comparison, type Decision, type Line, type Row, align, extensionDe } from './compararLrc';
 import { clock, stamp } from './marcas';
-import { goesAway } from './papelera';
+import { FOR_GOOD_BIN_OFF, goesAway } from './papelera';
 import { enTabla } from '../services/tabla';
 import { REASON_TAGS } from './motivosLrc';
+import { countOf } from '../services/cifras';
 const OUTCOMES: Record<Decision, string> = {
     keep_file: 'Keep the file’s',
     use_lydarr: 'Use Lydarr’s',
@@ -26,7 +27,7 @@ function consequence(decision: Decision, data: Comparison, papelera: boolean): s
         const b = data.downgrade;
         const por = b.to === 'plain' ? 'a plain one' : 'no lyric';
         const otros = b.shared_with;
-        const copias = otros > 0 ? `, also for the ${otros} other ${otros === 1 ? 'file' : 'files'} that share it` : '';
+        const copias = otros > 0 ? `, also for the ${countOf(otros, 'other file')} that share it` : '';
         return `This replaces a ${b.from} lyric with ${por}${copias}.${dudaDe(b)}`;
     }
     if (decision === 'keep_file') {
@@ -34,10 +35,10 @@ function consequence(decision: Decision, data: Comparison, papelera: boolean): s
             return 'Keeps it as it is: players may show the lines at the wrong time.';
         const otros = data.lydarr?.shared_with ?? 0;
         const perdida = tuya && !papelera
-            ? ' The lyric you edited in Lydarr is lost for good: the recycle bin is off.'
+            ? ` The lyric you edited in Lydarr is lost ${FOR_GOOD_BIN_OFF}.`
             : '';
         return otros > 0
-            ? `Its ${extensionDe(data)} becomes the lyric of this song — also for the ${otros} other ${otros === 1 ? 'file' : 'files'} that share it.${perdida}`
+            ? `Its ${extensionDe(data)} becomes the lyric of this song — also for the ${countOf(otros, 'other file')} that share it.${perdida}`
             : `Its ${extensionDe(data)} stays, and becomes the lyric of this song.${perdida}`;
     }
     const lrc = `The ${extensionDe(data)} ${goesAway(papelera)}`;
@@ -47,7 +48,7 @@ function consequence(decision: Decision, data: Comparison, papelera: boolean): s
         return `${lrc}, and Lydarr searches LRCLIB now, undoing your acceptance. If nothing turns up, the lyric you kept stays.`;
     if (tuya)
         return `${lrc}, and your own lyric is written back. Lydarr does not search over a lyric you edited.`;
-    return `${lrc}, and Lydarr searches LRCLIB now. If nothing turns up, it retries weekly.`;
+    return `${lrc}, and Lydarr searches LRCLIB now. If nothing turns up, the next retry tries again.`;
 }
 function etiqueta(decision: Decision, data: Comparison): string {
     if (decision === 'keep_file' && data.downgrade)
@@ -76,7 +77,6 @@ export function LrcCompare({ fileId, onClose, onDecided, }: {
     const [loadFailure, setLoadFailure] = useState<string | null>(null);
     const [pending, setPending] = useState<Decision | null>(null);
     const { run, busy, failure } = useAction<Record<string, unknown>>();
-    const caja = useRef<HTMLDivElement>(null);
     useEffect(() => {
         let alive = true;
         api
@@ -87,8 +87,6 @@ export function LrcCompare({ fileId, onClose, onDecided, }: {
             alive = false;
         };
     }, [fileId]);
-    useEscape(onClose);
-    useFocusTrap(caja);
     async function decide(decision: Decision) {
         setPending(decision);
         const respuesta = await run(async () => ((await api.post(`/api/v1/files/${fileId}/lrc-decision`, {
@@ -106,55 +104,54 @@ export function LrcCompare({ fileId, onClose, onDecided, }: {
         : conLydarr
             ? align(data.lrc_lines, data.lydarr_lines)
             : data.lrc_lines.map((l) => ({ lrc: l, lydarr: null }));
-    return (<div className="veil" onClick={onClose}>
-      <div ref={caja} tabIndex={-1} role="dialog" aria-label="Compare lyrics" className={`modal modal-compare${conLydarr ? '' : ' is-two'}`} onClick={(event) => event.stopPropagation()}>
-        <div className="modal-head">
-          <strong>Compare lyrics</strong>
-          {(data?.reasons ?? []).map((r) => (<span key={r} className={`cmp-reason mono${data?.noted?.includes(r) ? ' is-noted' : ''}`} title={data?.noted?.includes(r) ? 'Noted: this alone does not make the lyric invalid' : undefined}>
-              {enTabla(REASON_TAGS, r) ?? 'failed a check'}
-            </span>))}
-        </div>
-        {data && <span className="modal-path mono">{data.file.path}</span>}
+    return (<Modal onClose={onClose} className={`modal modal-compare${conLydarr ? '' : ' is-two'}`} label="Compare lyrics">
+      <div className="modal-head">
+        <strong>Compare lyrics</strong>
+        {(data?.reasons ?? []).map((r) => (<span key={r} className={`cmp-reason mono${data?.noted?.includes(r) ? ' is-noted' : ''}`} title={data?.noted?.includes(r) ? 'Noted: this alone does not make the lyric invalid' : undefined}>
+            {enTabla(REASON_TAGS, r) ?? 'failed a check'}
+          </span>))}
+      </div>
+      {data && <span className="modal-path mono">{data.file.path}</span>}
 
-        <div className="cmp-body">
-          {loadFailure && <div className="note note-warn">{loadFailure}</div>}
-          {!data && !loadFailure && <div className="placeholder">Reading the file…</div>}
+      <div className="cmp-body">
+        {loadFailure && <div className="note note-warn">{loadFailure}</div>}
+        {!data && !loadFailure && <div className="placeholder">Reading the file…</div>}
 
-          {data && !conLydarr && (<div className="note note-warn">
-              Lydarr has no lyric for this track. There is nothing to compare against: only the
-              file’s own .lrc. Keep it, or discard it so Lydarr searches for one.
-            </div>)}
-          {data?.timing_only && (<div className="note note-warn">
-              The problem is the <strong>timing</strong>, not the words: the lyric may be right
-              and its timestamps wrong. The marked line is the one that fails.
-            </div>)}
+        {data && !conLydarr && (<div className="note note-warn">
+            Lydarr has no lyric for this track. There is nothing to compare against: only the
+            file’s own .lrc. Keep it, or discard it so Lydarr searches for one.
+          </div>)}
+        {data?.timing_only && (<div className="note note-warn">
+            The problem is the <strong>timing</strong>, not the words: the lyric may be right
+            and its timestamps wrong. The marked line is the one that fails.
+          </div>)}
 
-          {data && (<>
-              <div className="cmp-grid cmp-data">
-                <span />
-                <span className="lbl">Audio tags</span>
-                <span className="lbl">{extensionDe(data)} on disk</span>
-                {conLydarr && <span className="lbl">Lydarr’s lyric</span>}
-                <DataRow label="Artist" tags={data.tags.artist} lrc={data.lrc.artist} lydarr={data.lydarr?.artist} off={data.mismatch.artist} conLydarr={conLydarr}/>
-                <DataRow label="Title" tags={data.tags.title} lrc={data.lrc.title} lydarr={data.lydarr?.title} off={data.mismatch.title} conLydarr={conLydarr}/>
-                <DataRow label="Album" tags={data.tags.album} lrc={data.lrc.album} lydarr={data.lydarr?.album} off={false} conLydarr={conLydarr}/>
-                
-                <DataRow label="Duration" tags={clock(data.tags.duration)} lrc={data.lrc.duration === null ? null : `last line ${clock(data.lrc.duration)}`} lydarr={data.lydarr ? clock(data.lydarr.duration) : null} off={data.mismatch.duration} conLydarr={conLydarr}/>
-                <DataRow label="Lines" tags="—" lrc={`${data.lrc.lines} · ${data.lrc.synced ? 'synced' : 'plain'}`} lydarr={data.lydarr
+        {data && (<>
+            <div className="cmp-grid cmp-data">
+              <span />
+              <span className="lbl">Audio tags</span>
+              <span className="lbl">{extensionDe(data)} on disk</span>
+              {conLydarr && <span className="lbl">Lydarr’s lyric</span>}
+              <DataRow label="Artist" tags={data.tags.artist} lrc={data.lrc.artist} lydarr={data.lydarr?.artist} off={data.mismatch.artist} conLydarr={conLydarr}/>
+              <DataRow label="Title" tags={data.tags.title} lrc={data.lrc.title} lydarr={data.lydarr?.title} off={data.mismatch.title} conLydarr={conLydarr}/>
+              <DataRow label="Album" tags={data.tags.album} lrc={data.lrc.album} lydarr={data.lydarr?.album} off={false} conLydarr={conLydarr}/>
+              
+              <DataRow label="Duration" tags={clock(data.tags.duration)} lrc={data.lrc.duration === null ? null : `last line ${clock(data.lrc.duration)}`} lydarr={data.lydarr ? clock(data.lydarr.duration) : null} off={data.mismatch.duration} conLydarr={conLydarr}/>
+              <DataRow label="Lines" tags="—" lrc={`${data.lrc.lines} · ${data.lrc.synced ? 'synced' : 'plain'}`} lydarr={data.lydarr
                 ? `${data.lydarr.lines} · ${data.lydarr.synced ? 'synced' : 'plain'}`
                 : null} off={false} conLydarr={conLydarr}/>
-              </div>
+            </div>
 
-              <div className="section-head cmp-lines-head">
-                <span className="section-title">The lyric, line by line</span>
+            <div className="section-head cmp-lines-head">
+              <span className="section-title">The lyric, line by line</span>
+            </div>
+            <div className="cmp-lines mono">
+              
+              <div className="cmp-line cmp-cols">
+                <span className="lbl">{extensionDe(data)} on disk</span>
+                {conLydarr && <span className="lbl">Lydarr’s lyric</span>}
               </div>
-              <div className="cmp-lines mono">
-                
-                <div className="cmp-line cmp-cols">
-                  <span className="lbl">{extensionDe(data)} on disk</span>
-                  {conLydarr && <span className="lbl">Lydarr’s lyric</span>}
-                </div>
-                {filas.map((fila, n) => {
+              {filas.map((fila, n) => {
                 const previas = fila.lrc
                     ? data.lrc_lines.slice(0, data.lrc_lines.indexOf(fila.lrc))
                     : [];
@@ -165,31 +162,30 @@ export function LrcCompare({ fileId, onClose, onDecided, }: {
                     fila.lydarr?.t != null &&
                     Math.abs(fila.lrc.t - fila.lydarr.t) >= SAME_TIME_S;
                 return (<div className="cmp-line" key={n}>
-                      <LineCell line={fila.lrc} bad={culpa}/>
-                      {conLydarr && <LineCell line={fila.lydarr} bad={null}/>}
-                      {otroTiempo && (<span className="cmp-note">
-                          .lrc at {stamp(fila.lrc!.t!)} · Lydarr at {stamp(fila.lydarr!.t!)}
-                        </span>)}
-                    </div>);
+                    <LineCell line={fila.lrc} bad={culpa}/>
+                    {conLydarr && <LineCell line={fila.lydarr} bad={null}/>}
+                    {otroTiempo && (<span className="cmp-note">
+                        .lrc at {stamp(fila.lrc!.t!)} · Lydarr at {stamp(fila.lydarr!.t!)}
+                      </span>)}
+                  </div>);
             })}
-              </div>
-            </>)}
-        </div>
-
-        <div className="modal-foot cmp-foot">
-          {failure && <span className="cmp-failure">{failure}</span>}
-          {data?.decisions.map((d) => (<div className="cmp-out" key={d}>
-              <button className="btn" disabled={busy} onClick={() => decide(d)}>
-                {pending === d ? '…' : etiqueta(d, data)}
-              </button>
-              <span className="modal-note">{consequence(d, data, papelera)}</span>
-            </div>))}
-          <button className="btn cmp-close" onClick={onClose}>
-            Close
-          </button>
-        </div>
+            </div>
+          </>)}
       </div>
-    </div>);
+
+      <div className="modal-foot cmp-foot">
+        {failure && <span className="cmp-failure">{failure}</span>}
+        {data?.decisions.map((d) => (<div className="cmp-out" key={d}>
+            <button className="btn" disabled={busy} onClick={() => decide(d)}>
+              {pending === d ? '…' : etiqueta(d, data)}
+            </button>
+            <span className="modal-note">{consequence(d, data, papelera)}</span>
+          </div>))}
+        <button className="btn cmp-close" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Modal>);
 }
 function DataRow({ label, tags, lrc, lydarr, off, conLydarr, }: {
     label: string;

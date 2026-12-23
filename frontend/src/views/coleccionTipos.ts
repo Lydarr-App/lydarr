@@ -1,4 +1,5 @@
 import type { Freshness } from '../components/PanelFreshness';
+import { statusLabel } from '../components/StatusChip';
 export interface Tree {
     root: string | null;
     bin_name: string | null;
@@ -58,10 +59,29 @@ export interface CollectionFile {
         detail?: string | null;
     };
 }
-export function binLabel(code: string): string {
+const DISCARD_REASONS: Record<string, string> = {
+    replaced: 'replaced by a new lyric',
+    format_changed: 'the lyric changed format, plain ↔ synced',
+    instrumental: 'the track became instrumental',
+    removed: 'lyric removed',
+    orphan: 'its audio is gone',
+    loose: 'loose file, no audio claims it',
+    deleted: 'deleted from your collection',
+    hygiene: 'set aside by Library hygiene',
+    review: 'set aside when comparing the .lrc',
+    foreign_txt: 'unknown .txt replaced in Problem files',
+};
+export function binLabel(code: string, detail?: string | null): string {
     if (code === 'put_there_by_hand')
         return 'put there by hand — no origin to restore to';
-    return 'set aside';
+    if (detail && Object.hasOwn(DISCARD_REASONS, detail))
+        return DISCARD_REASONS[detail];
+    return 'not recorded';
+}
+export function lyricStateLabel(lyric: CollectionFile['lyric']): string {
+    if (lyric.state)
+        return statusLabel(lyric.state);
+    return lyric.on_disk ? 'on disk' : 'none';
 }
 export interface LyricBreakdown {
     synced: number;

@@ -16,6 +16,7 @@ import { DetailPanel } from './ColeccionDetalle';
 import { DetailsModal } from './ColeccionDetails';
 import { FileTable } from './ColeccionLista';
 import { whySort } from './sinCatalogar';
+import { countOf, formatCount } from '../services/cifras';
 import type { CollectionFile, FileKind, FileList, Tree } from './coleccionTipos';
 interface DiscardedEntry {
     id: number | null;
@@ -27,6 +28,7 @@ interface DiscardedEntry {
     folder: string;
     empty_folder?: boolean;
     kind?: FileKind;
+    reason?: string | null;
 }
 const KINDS: {
     kind: FileKind;
@@ -59,7 +61,7 @@ function asFile(entry: DiscardedEntry): CollectionFile {
             hash: null,
         },
         lyric: { id: null, state: null, on_disk: false },
-        reason: { code: entry.registered ? 'in_the_bin' : 'put_there_by_hand' },
+        reason: { code: entry.registered ? 'in_the_bin' : 'put_there_by_hand', detail: entry.reason ?? null },
     };
 }
 function hashOfPath(path: string): number {
@@ -195,7 +197,7 @@ export function MyCollection({ initialNode }: {
                 const n = bin.data!.kinds![kind] ?? 0;
                 return (<span key={kind} className={`mc-kind is-${kind}${n === 0 ? ' is-zero' : ''}`}>
                       {i > 0 && ' · '}
-                      {n} {n === 1 ? one : many}
+                      {countOf(n, one, many)}
                     </span>);
             })}
               </span>)}
@@ -238,7 +240,7 @@ export function MyCollection({ initialNode }: {
 
           
           <div className="mc-status mono">
-            {fallo ? (<span className="mc-selbar-fail">{fallo}</span>) : (`${total} files`)}
+            {fallo ? (<span className="mc-selbar-fail">{fallo}</span>) : (countOf(total, 'file'))}
             
             {enLaPapelera && bin.data?.retention_days != null && (<span className="mc-retention">
                 · deleted for good after {bin.data.retention_days} days
@@ -257,8 +259,8 @@ export function MyCollection({ initialNode }: {
 
       
       <footer className="mc-sum mono">
-        Σ {states.review} + {states.collection} + {states.bin} = {suma} in these three
-        piles
+        Σ {formatCount(states.review)} + {formatCount(states.collection)} +{' '}
+        {formatCount(states.bin)} = {formatCount(suma)} in these three piles
       </footer>
     </div>);
 }
@@ -314,8 +316,7 @@ function Freshness({ freshness }: {
     ];
     return (<div className="mc-fresh" title={'Both figures come from the disk scan that hashes every audio stream, ' +
             'compared against the catalogue by reconciliation. If either is stale, every ' +
-            `count on this screen is stale. The threshold is ${freshness.threshold_hours} ` +
-            'hours and it is the reconcile_freshness_hours setting.'}>
+            `count on this screen is stale. The threshold is ${freshness.threshold_hours} hours.`}>
       {celdas.map(([key, label]) => {
             const tarea = freshness[key] as TaskFreshness;
             const estado = freshnessState(tarea, hace);

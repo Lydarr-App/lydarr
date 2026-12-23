@@ -664,7 +664,14 @@ function CopyButton({ text, label }: {
     label: string;
 }) {
     const { copied, copy } = useCopied();
-    return (<button className="btn btn-sm" onClick={() => void copy(text)}>
-      {copied ? 'Copied' : label}
-    </button>);
+    const [aMano, setAMano] = useState(false);
+    async function copiar() {
+        setAMano(!(await copy(text)));
+    }
+    return (<>
+      <button className="btn btn-sm" onClick={() => void copiar()}>
+        {copied ? 'Copied' : label}
+      </button>
+      {aMano && (<input className="input" value={text} readOnly spellCheck={false} aria-label={label} autoFocus onFocus={(event) => event.target.select()}/>)}
+    </>);
 }

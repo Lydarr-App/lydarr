@@ -37,8 +37,8 @@ export class Boundary extends Component<{
         </p>
         <p className="empty-text">
           
-          Reloading usually clears it. If it comes back, the technical detail is in{' '}
-          <span className="mono">Logs</span> and in your browser console.
+          Reloading usually clears it. If it comes back, the technical detail is in your
+          browser console.
         </p>
         <div className="empty-actions">
           <button type="button" className="btn btn-primary" onClick={() => {
@@ -65,7 +65,7 @@ export function ShellBoundary({ children }: {
             <span className="shell-fallback-where">Messages</span> and{' '}
             <span className="shell-fallback-where">Logs</span>
           </span>
-          <a className="btn" href={href('library')}>
+          <a className="btn" href={href('artists')}>
             Library
           </a>
           

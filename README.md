@@ -60,7 +60,7 @@ machine:
   reads files that changed, and sits idle most of the time.
 * **Disk:** `/config` holds the database, the logs, the backups and a copy of the
   artwork. With the 860-file library: a 6 MB database and 100 MB of artwork. Logs stop
-  at 50 MB (ten files of 5 MB), and backups are kept for 14 days unless you change
+  at about 55 MB (the current file and ten older ones, 5 MB each), and backups are kept for 14 days unless you change
   *Keep backups for*.
 
 The first scan is the long one, and Lydarr can be used while it runs.
@@ -190,6 +190,11 @@ can name it. Without one, it is a hidden `.lydarr-recycle` folder in each Lidarr
 folder: Lidarr does not scan folders that start with a dot, and Plex does not index them,
 so nothing set aside shows up in your library.
 
+Every recycle bin holds a small `.lydarr-bin` file. It tells Lydarr that the folder is a
+recycle bin whatever it is called, so a bin left by an earlier installation is skipped
+instead of being scanned as music. Lydarr tells you where it is in *Messages*; delete it
+yourself if you do not need what is inside.
+
 ### Secure it
 
 From a private address the interface opens without a password. **Write your own
@@ -210,6 +215,10 @@ the clear. **If Lydarr has been open on your network without a password, regener
 API key** (*Settings › General › Security*) when you turn sign-in on: anyone who opened the
 interface from your network could have read it, and it does not expire. **Remove sign-in** takes them away again; it is refused while *Authentication
 Required* is *Always*, because nobody could get in.
+
+**Log out** is the power icon at the top right, next to your username. It only appears
+where Lydarr asks for a password; from your networks it would sign you in again on its
+own. It closes the session in that browser and does not change the API key.
 
 **Behind a reverse proxy** — Nginx Proxy Manager, Traefik, Caddy — with a domain such as
 `lydarr.example.com`:
@@ -264,6 +273,40 @@ for a username and password rather than letting anyone in, and says so in *Syste
 Messages*. Delete the file and Lydarr writes a new one at the next start, with a new API
 key.
 
+### Backups
+
+Lydarr backs up its database every night to `/config/backups` and keeps 14 days of them
+(*Settings › General › Keep backups for*). It also saves one before every update that
+changes the database. *System › Backup* lists them, makes one now, and lets you download,
+delete or **restore** any of them.
+
+Restoring puts back the database from that moment — lyrics, decisions, settings and
+history — and restarts Lydarr to do it. The current database is saved first as one more
+backup, so a restore can be undone by restoring that one. `config.xml`, your username and
+password, the webhook token and whether the recycle bin is on are kept as they are: you
+sign in and reach Lydarr exactly as before. To restore a backup from another machine,
+copy it into `/config/backups` and it appears in the list.
+
+A **downloaded** backup leaves out your Lidarr API key, your Plex token, your password and
+Lydarr's own secrets: anyone with Lydarr's API key can download one. Restored on a new
+installation, it asks for the Lidarr key and the Plex token again. The copies in
+`/config/backups` are complete.
+
+If Lydarr will not start, restore by hand:
+
+```bash
+docker stop lydarr
+cd /path/to/lydarr/config
+mv lydarr.db lydarr.db.broken
+rm -f lydarr.db-wal lydarr.db-shm
+unzip -p backups/lydarr_backup_v<version>_<date>.zip lydarr.db > lydarr.db
+chmod 600 lydarr.db
+docker start lydarr
+```
+
+A backup made before an update is a plain `.db`: copy it as `lydarr.db` instead of
+unzipping. A backup from an older version is updated when Lydarr starts.
+
 ### Optional
 
 * **Lidarr webhook** — *API & webhooks › Lidarr webhook* shows how to create a Webhook
@@ -274,6 +317,18 @@ key.
   collection* step. You can have several: mount each one at its own path —
   `/music_own`, `/music_own2`, `/music_vinyl`, any name you like— and add each of them.
   An own folder cannot sit inside one of Lidarr's root folders, nor contain one.
+
+## Updating
+
+```bash
+docker compose pull lydarr
+docker compose up -d lydarr
+```
+
+When an update changes the database, Lydarr saves a copy of it in `/config/backups`
+first. If something goes wrong, restore that copy from *System › Backup*, or by hand as
+described in [Backups](#backups). *Check for updates*, in *System › About*, tells you
+when a new version is out.
 
 ## Troubleshooting
 
@@ -317,7 +372,10 @@ keep their databases the same way.
 **An artist gets almost no lyrics, and LRCLIB knows them by another name.** Some
 artists are on LRCLIB under an international or transliterated name: `ВИА Гра` is there as
 `Nu Virgos`. Add the other name as an alias, in *Settings › Matching › Artist aliases*,
-or with *Also known as…* in the sheet of one of their songs without lyrics. Lydarr then
+or with *Also known as…* in the sheet of one of their songs without lyrics. When many of
+their songs were not found, the artist's page says so and can look for the other name:
+*Look for other names* asks LRCLIB for those songs without the artist and shows the names
+that repeat, for you to say whether it is the same artist. Once you add one, Lydarr
 searches again every song of that artist that has none, and keeps trying both names
 from then on. It only tries the alias when the name on the tag finds nothing, and the
 song title is checked just as strictly.

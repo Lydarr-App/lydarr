@@ -6,10 +6,10 @@ import { ErrorPanel } from '../components/ErrorPanel';
 import { Pager } from '../components/Pager';
 import { Placeholder } from '../components/Placeholder';
 import { useAction } from '../hooks/useAction';
-import { useMoment } from '../hooks/useMoment';
+import { useExactMoment, useMoment } from '../hooks/useMoment';
 import type { HistoryRow } from './historial';
 import { actionLabel, actionTone, historyTable, summaryText, targetText, utf16le } from './historial';
-import { formatCount } from '../services/cifras';
+import { countOf, formatCount } from '../services/cifras';
 interface Entry {
     id: number;
     occurred_at: string;
@@ -51,10 +51,11 @@ function retencion(dias: number): string {
         return `${dias / 30} month${dias === 30 ? '' : 's'}`;
     if (dias % 7 === 0)
         return `${dias / 7} week${dias === 7 ? '' : 's'}`;
-    return `${dias} day${dias === 1 ? '' : 's'}`;
+    return countOf(dias, 'day');
 }
 export function History() {
     const moment = useMoment();
+    const exacto = useExactMoment();
     const [filtro, setFiltro] = useState<Filtro>({ kind: 'changes' });
     const [offset, setOffset] = useState(0);
     const { run: accion, failure, busy } = useAction();
@@ -71,7 +72,7 @@ export function History() {
             const cuerpo = (await api.get('/api/v1/history/export', parametros)) as {
                 items: HistoryRow[];
             };
-            const hoy = new Date().toISOString().slice(0, 10);
+            const hoy = exacto(new Date().toISOString()).slice(0, 10);
             saveBlob(new Blob([utf16le(historyTable(cuerpo.items))], { type: 'text/csv;charset=utf-16le' }), `lydarr-history-${hoy}.csv`);
         }, 'download');
     }

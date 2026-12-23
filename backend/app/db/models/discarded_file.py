@@ -2,7 +2,8 @@ from __future__ import annotations
 from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
-from app.db.base import Base, utcnow
+from app.db.base import Base, enum_column, utcnow
+from app.db.enums import DiscardReason
 
 
 class DiscardedFile(Base):
@@ -16,6 +17,9 @@ class DiscardedFile(Base):
         ForeignKey("files.id", ondelete="SET NULL")
     )
     size: Mapped[int | None] = mapped_column()
+    reason: Mapped[DiscardReason | None] = mapped_column(
+        enum_column(DiscardReason, "discard_reason")
+    )
 
     def __repr__(self) -> str:
         return f"<DiscardedFile {self.discarded_path}>"

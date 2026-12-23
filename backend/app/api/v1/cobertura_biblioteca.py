@@ -268,10 +268,15 @@ async def _importados_por_mes(session: Session) -> dict[str, Any]:
     )
     por_mes: dict[str, dict[str, int]] = {}
     for clave, estado, cuantos in filas:
-        fila = por_mes.setdefault(clave, {"files": 0, "with_lyrics": 0})
+        fila = por_mes.setdefault(
+            clave, {"files": 0, "with_lyrics": 0, "instrumental": 0}
+        )
         fila["files"] += cuantos
-        if coverage_bucket(estado) != "none":
+        cubo = coverage_bucket(estado)
+        if cubo in ("synced", "plain"):
             fila["with_lyrics"] += cuantos
+        elif cubo == "instrumental":
+            fila["instrumental"] += cuantos
     return {"items": [{"month": m, **v} for m, v in sorted(por_mes.items())]}
 
 

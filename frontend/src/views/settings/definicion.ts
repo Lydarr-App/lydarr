@@ -40,6 +40,8 @@ export type Control = {
 } | {
     kind: 'artist-aliases';
 } | {
+    kind: 'kept-names';
+} | {
     kind: 'accent';
 } | {
     kind: 'timezone';
@@ -68,7 +70,7 @@ export interface Row {
     note?: string;
     control: Control;
     enabledBy?: string;
-    warn?: 'host-names' | 'credential' | 'bind-address';
+    warn?: 'host-names' | 'credential' | 'bind-address' | 'unreadable-extensions';
     restart?: true;
 }
 interface Section {
@@ -457,6 +459,12 @@ export const SUBPAGES: Subpage[] = [
                         note: 'How many times to retry when Lidarr does not answer or fails, waiting longer each time. A rejected API key is not retried.',
                         control: { kind: 'number', min: 0 },
                     },
+                    {
+                        key: 'sync_incomplete_red_after_h',
+                        label: 'Unfinished sync turns red after',
+                        note: 'A sync that keeps stopping halfway is a warning at first; after this long its message turns into an error, so it stands out in Messages.',
+                        control: { kind: 'number', min: 1, step: 1, unit: 'hours' },
+                    },
                 ],
             },
         ],
@@ -486,7 +494,7 @@ export const SUBPAGES: Subpage[] = [
                         key: 'discarded_notice_days',
                         enabledBy: 'recycle_enabled',
                         label: 'Recycle bin notice',
-                        note: 'When Lydarr reminds you of files waiting in the recycle bin. Keep it below the cleanup retention, or the reminder never comes.',
+                        note: 'How long a file waits in the recycle bin before Lydarr reminds you of it. The scheduled cleanup normally empties it first, so the reminder is there for when that cleanup is not running.',
                         control: { kind: 'number', min: 1, max: 3650, step: 1, unit: 'days' },
                     },
                 ],
@@ -499,12 +507,19 @@ export const SUBPAGES: Subpage[] = [
                         label: 'Audio extensions',
                         note: 'Files with these extensions are scanned.',
                         control: { kind: 'list', placeholder: 'flac, mp3, m4a' },
+                        warn: 'unreadable-extensions',
                     },
                     {
                         key: 'excluded_folders',
                         label: 'Excluded folders',
                         note: 'Folders with these names are skipped. Both recycle folders are always skipped.',
                         control: { kind: 'list' },
+                    },
+                    {
+                        key: 'hygiene_kept_names',
+                        label: 'Kept next to music',
+                        note: 'Files with these names are left alone by Library hygiene when there is music in the folder — the folder.jpg your Plex reads, for example. A folder without music still lists them. Names are added with Keep.',
+                        control: { kind: 'kept-names' },
                     },
                     {
                         key: 'scan_workers',
@@ -560,6 +575,39 @@ export const SUBPAGES: Subpage[] = [
                         label: 'mtime tolerance',
                         note: 'absorbs the different timestamp resolution between filesystems without letting a real rewrite through',
                         control: { kind: 'number', min: 0, step: 0.5, unit: 'seconds' },
+                    },
+                ],
+            },
+            {
+                title: 'Browser playback',
+                rows: [
+                    {
+                        key: 'transcode_opus_max_kbps',
+                        internal: true,
+                        label: 'Opus bitrate cap',
+                        note: 'lossy files the browser cannot play are converted to Opus at this bitrate, or at the original one if it is lower',
+                        control: { kind: 'number', min: 32, max: 512, unit: 'kbps' },
+                    },
+                    {
+                        key: 'transcode_max_copies',
+                        internal: true,
+                        label: 'Copies at once',
+                        note: 'converted copies that can exist at the same time, waiting, converting or being listened to; one converts at a time',
+                        control: { kind: 'number', min: 1, max: 50 },
+                    },
+                    {
+                        key: 'transcode_timeout_s',
+                        internal: true,
+                        label: 'Conversion timeout',
+                        note: 'a one-hour WMA mix takes about a minute',
+                        control: { kind: 'number', min: 30, max: 7200, unit: 'seconds' },
+                    },
+                    {
+                        key: 'transcode_lease_s',
+                        internal: true,
+                        label: 'Copy kept without the player',
+                        note: 'a converted copy nobody is listening to is deleted after this long; the player renews it every minute',
+                        control: { kind: 'number', min: 60, max: 86400, unit: 'seconds' },
                     },
                 ],
             },
@@ -673,6 +721,27 @@ export const SUBPAGES: Subpage[] = [
                         label: 'Most aliases per artist',
                         note: 'each alias repeats the search for every song of that artist without lyrics, so a long list makes every pass longer',
                         control: { kind: 'number', min: 1, max: 100, step: 1, unit: 'names' },
+                    },
+                    {
+                        key: 'alias_hint_min_songs',
+                        hidden: true,
+                        label: 'Songs missing before suggesting',
+                        note: 'an artist’s page offers to look for another name only with at least this many songs not found',
+                        control: { kind: 'number', min: 2, max: 1000, step: 1, unit: 'songs' },
+                    },
+                    {
+                        key: 'alias_hint_min_pct',
+                        hidden: true,
+                        label: 'Share missing before suggesting',
+                        note: 'and only when they are at least this share of the songs already searched',
+                        control: { kind: 'number', min: 0, max: 100, step: 1, unit: '%' },
+                    },
+                    {
+                        key: 'alias_lookup_songs_max',
+                        hidden: true,
+                        label: 'Songs asked when looking',
+                        note: 'each one is a request to every LRCLIB server',
+                        control: { kind: 'number', min: 2, max: 100, step: 1, unit: 'songs' },
                     },
                 ],
             },

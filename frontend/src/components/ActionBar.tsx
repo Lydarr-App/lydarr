@@ -1,10 +1,11 @@
 import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../api/client';
-import { LYRIC_LOCKS, SCAN_LOCKS, anyRunning, useRunningTasks, } from '../hooks/useRunningTasks';
+import { LYRIC_LOCKS, SCAN_LOCKS, TASK_REFRESH, TASK_RESOLVE_LYRICS, anyRunning, useRunningTasks, } from '../hooks/useRunningTasks';
 import { useRecycleBin } from '../hooks/useRecycleBin';
 import { errorText } from '../hooks/useAction';
-import { OUTCOME_MS, useEscape, useFocusTrap } from '../hooks/useVeil';
+import { OUTCOME_MS } from '../hooks/useVeil';
+import { Modal } from './Modal';
 import { BuscarDeNuevo } from './BuscarDeNuevo';
 import { formatCount } from '../services/cifras';
 export const PROGRESS_MS = 1000;
@@ -111,9 +112,11 @@ export function ActionBar({ scope, id, name, onDone, }: {
         label: string;
     } | null>(null);
     const [step, setStep] = useState(0);
+    const pasoVivo = useRef(0);
     const [avance, setAvance] = useState<Avance | null>(null);
     const fallos = useRef(0);
     const [final, setFinal] = useState<StageState[] | null>(null);
+    const [corrida, setCorrida] = useState<Action | null>(null);
     const actions: Action[] = [
         {
             label: 'Refresh',
@@ -121,7 +124,7 @@ export function ActionBar({ scope, id, name, onDone, }: {
             othersLabel: 'Refresh running',
             busyLabel: 'Refreshing',
             path: 'refresh',
-            progressTask: 'refresh',
+            progressTask: TASK_REFRESH,
             primary: true,
             stages: REFRESH_STAGES,
             phrases: REFRESH_PHRASES,
@@ -178,7 +181,7 @@ export function ActionBar({ scope, id, name, onDone, }: {
             othersLabel: 'Lyrics running',
             busyLabel: 'Searching lyrics in',
             path: 'search-lyrics',
-            progressTask: 'resolve_lyrics',
+            progressTask: TASK_RESOLVE_LYRICS,
             stages: SEARCH_STAGES,
             phrases: SEARCH_PHRASES,
             stats: (r) => [
@@ -207,7 +210,7 @@ export function ActionBar({ scope, id, name, onDone, }: {
             othersLabel: 'Lyrics running',
             busyLabel: 'Searching lyrics again in',
             path: 'search-lyrics',
-            progressTask: 'resolve_lyrics',
+            progressTask: TASK_RESOLVE_LYRICS,
             stages: SEARCH_STAGES,
             phrases: SEARCH_PHRASES,
             confirm: true,
@@ -255,6 +258,7 @@ export function ActionBar({ scope, id, name, onDone, }: {
                 const fila = payload.items?.find((item) => item.name === tarea);
                 const progreso = fila?.progress ?? null;
                 const paso = progreso?.step ?? 0;
+                pasoVivo.current = paso;
                 setStep(paso);
                 const total = progreso?.total ?? 0;
                 setAvance(total > 0
@@ -284,18 +288,20 @@ export function ActionBar({ scope, id, name, onDone, }: {
         if (total === 0)
             return null;
         if (failed) {
-            const donde = Math.max(step, 1) - 1;
+            const donde = Math.max(pasoVivo.current, 1) - 1;
             return Array.from({ length: total }, (_, i) => i < donde ? 'done' : i === donde ? 'failed' : 'pending');
         }
-        const corte = REFRESH_STAGES.indexOf('reconcile');
+        const corte = action.stages?.indexOf('reconcile') ?? -1;
         const saltada = result?.reconcile === null && corte >= 0;
         return Array.from({ length: total }, (_, i) => saltada && i >= corte ? 'skipped' : 'done');
-    }, [step]);
+    }, []);
     const [confirmando, setConfirmando] = useState<Action | null>(null);
     async function run(action: Action, body?: Record<string, unknown>) {
         setBusy(action.label);
+        setCorrida(action);
         setOutcome(null);
         setHidden(false);
+        pasoVivo.current = 0;
         setStep(0);
         setAvance(null);
         setFinal(null);
@@ -339,7 +345,7 @@ export function ActionBar({ scope, id, name, onDone, }: {
                 void run(accion, { again: true, replace_manual: replaceManual });
             }}/>)}
 
-      {(busy || outcome) && !hidden && (<RunOverlay stages={stages ?? (final ? REFRESH_STAGES : null)} phrases={running?.phrases ?? REFRESH_PHRASES} step={step} avance={avance} final={final} outcome={outcome} name={name} busyLabel={running?.busyLabel ?? 'Working on'} onClose={esconder}/>)}
+      {(busy || outcome) && !hidden && (<RunOverlay stages={corrida?.stages ?? null} phrases={corrida?.phrases ?? REFRESH_PHRASES} step={step} avance={avance} final={final} outcome={outcome} name={name} busyLabel={corrida?.busyLabel ?? 'Working on'} onClose={esconder}/>)}
     </div>);
 }
 const MOTIVO_AJENA = 'Something is already running with this lock — from another view, another tab, or a ' +
@@ -360,8 +366,6 @@ function RunOverlay({ stages, phrases, step, avance, final, outcome, name, busyL
     } | null;
     onClose: () => void;
 }) {
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
     const terminado = outcome !== null;
     const anomalo = final?.some((estado) => estado === 'skipped' || estado === 'failed');
     useEffect(() => {
@@ -370,67 +374,64 @@ function RunOverlay({ stages, phrases, step, avance, final, outcome, name, busyL
         const reloj = setTimeout(onClose, OUTCOME_MS);
         return () => clearTimeout(reloj);
     }, [terminado, onClose]);
-    useEscape(onClose);
-    return (<div className="veil" onClick={onClose} role="status" aria-live="polite">
-      <div ref={caja} className={`run-card${outcome?.failed ? ' is-failed' : ''}`} onClick={(evento) => evento.stopPropagation()}>
-        <div className="run-head">
-          <span className={`run-dot${terminado ? '' : ' is-live'}${outcome?.failed ? ' is-failed' : ''}`}/>
-          <span className="run-title">
-            {terminado ? `${outcome.label} finished` : `${busyLabel} ${name}`}
-          </span>
-          
-          <button className="run-close" type="button" onClick={onClose} aria-label={terminado ? 'Close' : 'Hide, the pass keeps running'} title={terminado ? 'Close' : 'Hide. The pass keeps running; follow it in Tasks.'}>
-            ×
-          </button>
-        </div>
+    return (<Modal onClose={onClose} live className={`run-card${outcome?.failed ? ' is-failed' : ''}`}>
+      <div className="run-head">
+        <span className={`run-dot${terminado ? '' : ' is-live'}${outcome?.failed ? ' is-failed' : ''}`}/>
+        <span className="run-title">
+          {terminado ? `${outcome.label} finished` : `${busyLabel} ${name}`}
+        </span>
+        
+        <button className="run-close" type="button" onClick={onClose} aria-label={terminado ? 'Close' : 'Hide, the pass keeps running'} title={terminado ? 'Close' : 'Hide. The pass keeps running; follow it in Tasks.'}>
+          ×
+        </button>
+      </div>
 
-        {!terminado && stages && (<div className="run-stages">
-            {stages.map((nombre, i) => {
+      {!terminado && stages && (<div className="run-stages">
+          {stages.map((nombre, i) => {
                 const corriendo = i === step - 1;
                 const medido = corriendo ? avance : null;
                 return (<div key={nombre} className={`run-stage${i < step - 1 ? ' is-done' : corriendo ? ' is-running' : ''}${medido ? ' is-measured' : ''}`} style={medido
                         ? ({ '--run-stage-fill': `${medido.fraccion * 100}%` } as CSSProperties)
                         : undefined}>
-                  <div className="run-stage-bar"/>
-                  <div className="run-stage-name mono">{nombre}</div>
-                </div>);
+                <div className="run-stage-bar"/>
+                <div className="run-stage-name mono">{nombre}</div>
+              </div>);
             })}
-          </div>)}
+        </div>)}
 
-        {terminado ? (<>
-            {outcome.stats.length > 0 && !outcome.failed && (<div className="run-stats">
-                {outcome.stats.map((stat) => (<div className="run-stat" key={stat.k}>
-                    <div className="run-stat-k">{stat.k}</div>
-                    <div className={`run-stat-v${stat.v === 0 ? ' is-zero' : tono(stat)}`}>
-                      {formatCount(stat.v)}
-                      {stat.unit && <small> {stat.unit}</small>}
-                    </div>
-                  </div>))}
-              </div>)}
-            
-            {anomalo && final && stages && (<StageTrack stages={stages} step={0} final={final}/>)}
-            <div className={`run-text mono${outcome.failed ? ' is-failed' : ''}`}>
-              {outcome.text}
-            </div>
-            <div className="run-timer" style={{ '--run-timer-ms': `${OUTCOME_MS}ms` } as CSSProperties}/>
-          </>) : (<>
-            <div className="run-text mono">
-              {stages && step > 0
+      {terminado ? (<>
+          {outcome.stats.length > 0 && !outcome.failed && (<div className="run-stats">
+              {outcome.stats.map((stat) => (<div className="run-stat" key={stat.k}>
+                  <div className="run-stat-k">{stat.k}</div>
+                  <div className={`run-stat-v${stat.v === 0 ? ' is-zero' : tono(stat)}`}>
+                    {formatCount(stat.v)}
+                    {stat.unit && <small> {stat.unit}</small>}
+                  </div>
+                </div>))}
+            </div>)}
+          
+          {anomalo && final && stages && (<StageTrack stages={stages} step={0} final={final}/>)}
+          <div className={`run-text mono${outcome.failed ? ' is-failed' : ''}`}>
+            {outcome.text}
+          </div>
+          <div className="run-timer" style={{ '--run-timer-ms': `${OUTCOME_MS}ms` } as CSSProperties}/>
+        </>) : (<>
+          <div className="run-text mono">
+            {stages && step > 0
                 ? (phrases[stages[step - 1]] ?? `working on the ${stages[step - 1]}…`)
                 : 'Working. Over a network share this can take a while.'}
-              
-              {avance && (<span className="run-count">
-                  {' '}
-                  {formatCount(avance.current)} of {formatCount(avance.total)}
-                </span>)}
-            </div>
             
-            <div className="run-hint mono">
-              You can close this — the pass keeps running. Follow it in Tasks.
-            </div>
-          </>)}
-      </div>
-    </div>);
+            {avance && (<span className="run-count">
+                {' '}
+                {formatCount(avance.current)} of {formatCount(avance.total)}
+              </span>)}
+          </div>
+          
+          <div className="run-hint mono">
+            You can close this — the pass keeps running. Follow it in Tasks.
+          </div>
+        </>)}
+    </Modal>);
 }
 function StageTrack({ stages, step, final, }: {
     stages: string[];

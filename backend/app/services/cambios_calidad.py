@@ -6,7 +6,7 @@ from app.core.registro import get_logger
 from app.db.base import utcnow
 from app.db.enums import QualityChangeKind
 from app.db.models import File, QualityChange, Track
-from app.services.audio import AudioFile, Quality, classify_quality
+from app.services.audio import AudioFile, Quality, classify_quality, is_dsd
 from app.services.mundos import World, world_of
 
 log = get_logger("QualityChanges")
@@ -81,6 +81,8 @@ def quality_rank(
     sample_rate: int | None,
     bitrate: int | None,
 ) -> tuple[int, int, int] | None:
+    if is_dsd(codec):
+        return (1, 0, sample_rate or 0)
     clase, _alta = classify_quality(codec, bit_depth)
     if clase is Quality.LOSSLESS:
         return (1, bit_depth or 0, sample_rate or 0)
@@ -103,6 +105,8 @@ def is_upgrade(change: QualityChange) -> bool | None:
         change.new_bitrate,
     )
     if antes is None or despues is None:
+        return None
+    if is_dsd(change.old_codec) != is_dsd(change.new_codec):
         return None
     return despues > antes
 

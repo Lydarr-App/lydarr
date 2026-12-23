@@ -52,24 +52,23 @@ export function setActionTimeout(ms: number | undefined): void {
         return;
     writeTimeoutMs = Math.min(Math.max(ms, READ_TIMEOUT_MS), WRITE_TIMEOUT_MAX_MS);
 }
-async function pedir(method: string, path: string, options: {
+interface RequestOptions {
     params?: Params;
     body?: unknown;
     prefix?: string;
-}, headers: Record<string, string>): Promise<Response> {
+    keepalive?: boolean;
+}
+async function pedir(method: string, path: string, options: RequestOptions, headers: Record<string, string>): Promise<Response> {
     return fetch(buildUrl(path, options.params, options.prefix), {
         method,
         headers,
+        keepalive: options.keepalive,
         signal: AbortSignal.timeout(method === 'GET' ? READ_TIMEOUT_MS : writeTimeoutMs),
         cache: 'no-store',
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
     });
 }
-async function request<T>(method: string, path: string, options: {
-    params?: Params;
-    body?: unknown;
-    prefix?: string;
-} = {}): Promise<T> {
+async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
     const headers: Record<string, string> = { 'X-Api-Key': getApiKey() };
     if (options.body !== undefined)
         headers['Content-Type'] = 'application/json';
@@ -165,6 +164,7 @@ export const api = {
     put: <T>(path: string, body?: unknown) => request<T>('PUT', path, { body }),
     patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, { body }),
     delete: <T>(path: string) => request<T>('DELETE', path),
+    deleteOnLeave: <T>(path: string) => request<T>('DELETE', path, { keepalive: true }),
     getUnder: <T>(prefix: string, path: string) => request<T>('GET', path, { prefix }),
 };
 export async function downloadFile(path: string, filename: string): Promise<void> {

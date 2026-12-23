@@ -46,7 +46,7 @@ from app.services import credenciales
 from app.services.alias_artista import aliases_for
 from app.services.filtro_texto import every_word_in, search_words
 from app.services.historial import record_action
-from app.services.lrc import lyric_problem, parse_lrc, sort_verses
+from app.services.lrc import lyric_fingerprint, lyric_problem, parse_lrc, sort_verses
 from app.services.lrc_ajeno import only_timing
 from app.services.otra_version import version_doubt
 from app.services.traza import MATCH, STAGE_CHOSEN, Trace
@@ -181,8 +181,13 @@ async def review_queue(
         "q": q,
         "by_kind": by_kind,
         "items": items,
-        "misaligned": await _misaligned_pairs(session, page),
     }
+
+
+@router.get("/review/misaligned", summary="Files whose inherited lyric may not line up")
+async def review_misaligned(session: Session, page: Pagination) -> dict[str, Any]:
+    pares = await _misaligned_pairs(session, page)
+    return {**page_head(pares["total"], page), "items": pares["items"]}
 
 
 async def _review_by_kind(session: Session, condition: Any) -> dict[str, int]:
@@ -463,6 +468,7 @@ async def resolve_review(
                 select(FileLyrics).where(FileLyrics.lyrics_id == row.id)
             ):
                 link.pending_write = True
+                link.retire_file = False
         case "not_a_cover":
             row.status = LyricsStatus.NOT_A_COVER
         case "accept":
@@ -522,6 +528,7 @@ async def resolve_review(
                 select(FileLyrics).where(FileLyrics.lyrics_id == row.id)
             ):
                 link.pending_write = True
+                link.retire_file = True
         case _:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown decision")
     row.checked_at = utcnow()
@@ -535,6 +542,15 @@ async def resolve_review(
             "status": row.status.value,
             **({"lrclib_id": row.lrclib_id} if decision == "pick" else {}),
             **({"doubt": duda.value} if duda is not None else {}),
+            **(
+                {
+                    "lyric_fingerprint": lyric_fingerprint(
+                        row.synced_content, row.plain_content
+                    )
+                }
+                if decision == "keep"
+                else {}
+            ),
         },
     )
     await session.commit()

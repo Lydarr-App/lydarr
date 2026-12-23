@@ -1,3 +1,4 @@
+import { countOf } from '../services/cifras';
 export interface PlexStatus {
     configured: boolean;
     enabled: boolean;
@@ -46,7 +47,7 @@ export function plexPending(estado: PlexStatus): Linea {
     const n = estado.pending_folders;
     if (!n)
         return { text: 'nothing', tone: NADA };
-    const carpetas = `${n} folder${n === 1 ? '' : 's'}`;
+    const carpetas = countOf(n, 'folder');
     if (!estado.enabled)
         return { text: `${carpetas} · sent when you turn it back on`, tone: ESPERA };
     if (!estado.answering)
@@ -57,7 +58,7 @@ export function plexLast(estado: PlexStatus, cuando: (valor: string) => string):
     const ultimo = estado.last_notice;
     if (!ultimo)
         return 'never';
-    const albumes = `${ultimo.albums} album${ultimo.albums === 1 ? '' : 's'}`;
+    const albumes = countOf(ultimo.albums, 'album');
     const fuera = ultimo.not_found ? ` · ${ultimo.not_found} not in Plex yet` : '';
     return `${cuando(ultimo.at)} · ${albumes}${fuera}`;
 }
@@ -68,7 +69,7 @@ export function plexLine(estado: PlexStatus, cuando: (valor: string) => string):
         return { text: 'off', tone: APAGADO };
     if (!estado.answering) {
         const espera = estado.pending_folders
-            ? ` · ${estado.pending_folders} folder${estado.pending_folders === 1 ? '' : 's'} waiting`
+            ? ` · ${countOf(estado.pending_folders, 'folder')} waiting`
             : '';
         return { text: `not answering${espera}`, tone: MAL };
     }

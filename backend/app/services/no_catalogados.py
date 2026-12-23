@@ -1,5 +1,6 @@
 from __future__ import annotations
-from collections.abc import Iterator, Sequence
+import os
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 from sqlalchemy import or_, select
@@ -32,41 +33,59 @@ def _tandas(items: Sequence[Any], tamano: int = _POR_TANDA) -> Iterator[list[Any
 
 
 async def uncataloged_reasons(
-    session: AsyncSession, rows: list[File]
+    session: AsyncSession, rows: Sequence[Any]
 ) -> dict[int, dict[str, Any]]:
     if not rows:
         return {}
+    catalogados = (
+        File.catalog_status == CatalogStatus.CATALOGED,
+        File.status == FileStatus.PRESENT,
+    )
     hashes = sorted({row.audio_hash for row in rows if row.audio_hash})
     twins: dict[str, str] = {}
-    for tanda in _tandas(hashes):
+    if len(hashes) > _POR_TANDA:
         for path, audio_hash in await session.execute(
-            select(File.path, File.audio_hash).where(
-                File.audio_hash.in_(tanda),
-                File.catalog_status == CatalogStatus.CATALOGED,
-                File.status == FileStatus.PRESENT,
-            )
+            select(File.path, File.audio_hash)
+            .where(*catalogados, File.audio_hash.is_not(None))
+            .order_by(File.path_lower)
         ):
             twins.setdefault(audio_hash, path)
-    folders = sorted({path_key(album_folder_of(row.path)) for row in rows})
+    else:
+        for tanda in _tandas(hashes):
+            for path, audio_hash in await session.execute(
+                select(File.path, File.audio_hash)
+                .where(File.audio_hash.in_(tanda), *catalogados)
+                .order_by(File.path_lower)
+            ):
+                twins.setdefault(audio_hash, path)
+    clave = _clave_de_album()
+    carpeta_de = {row.id: clave(row.path) for row in rows}
+    folders = sorted(set(carpeta_de.values()))
     albums: dict[str, Album] = {}
-    for tanda in _tandas(folders):
-        siblings = await session.execute(
-            select(File.path_lower, Album)
-            .join(Track, File.track_id == Track.id)
-            .join(Album, Track.album_id == Album.id)
-            .where(
-                File.catalog_status == CatalogStatus.CATALOGED,
-                File.status == FileStatus.PRESENT,
-                or_(
-                    *[
-                        File.path_lower.startswith(f"{folder}/", autoescape=True)
-                        for folder in tanda
-                    ]
-                ),
+    con_album = (
+        select(File.path_lower, Album)
+        .join(Track, File.track_id == Track.id)
+        .join(Album, Track.album_id == Album.id)
+        .where(*catalogados)
+        .order_by(File.path_lower)
+    )
+    if len(folders) > _POR_TANDA:
+        for path_lower, album in await session.execute(con_album):
+            albums.setdefault(clave(path_lower or ""), album)
+    else:
+        for tanda in _tandas(folders):
+            siblings = await session.execute(
+                con_album.where(
+                    or_(
+                        *[
+                            File.path_lower.startswith(f"{folder}/", autoescape=True)
+                            for folder in tanda
+                        ]
+                    )
+                )
             )
-        )
-        for path_lower, album in siblings:
-            albums.setdefault(path_key(album_folder_of(path_lower or "")), album)
+            for path_lower, album in siblings:
+                albums.setdefault(clave(path_lower or ""), album)
     titles: dict[int, list[_Pista]] = {}
     for tanda in _tandas(sorted({album.id for album in albums.values()})):
         for album_id, title, ruta, ruta_lower in await session.execute(
@@ -95,7 +114,24 @@ async def uncataloged_reasons(
                 )
             )
         )
-    return {row.id: _reason_for(row, twins, albums, titles, presentes) for row in rows}
+    return {
+        row.id: _reason_for(
+            row, albums.get(carpeta_de[row.id]), twins, titles, presentes
+        )
+        for row in rows
+    }
+
+
+def _clave_de_album() -> Callable[[str], str]:
+    memo: dict[str, str] = {}
+
+    def clave(ruta: str) -> str:
+        carpeta = os.path.dirname(ruta)
+        if carpeta not in memo:
+            memo[carpeta] = path_key(album_folder_of(ruta))
+        return memo[carpeta]
+
+    return clave
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,9 +142,9 @@ class _Pista:
 
 
 def _reason_for(
-    row: File,
+    row: Any,
+    album: Album | None,
     twins: dict[str, str],
-    albums: dict[str, Album],
     titles: dict[int, list[_Pista]],
     presentes: set[str],
 ) -> dict[str, Any]:
@@ -117,7 +153,6 @@ def _reason_for(
     twin = twins.get(row.audio_hash or "")
     if twin:
         return {"code": "same_audio_as_cataloged", "detail": twin}
-    album = albums.get(path_key(album_folder_of(row.path)))
     if album is None:
         return {"code": "folder_has_no_cataloged_files"}
     if row.tag_title:

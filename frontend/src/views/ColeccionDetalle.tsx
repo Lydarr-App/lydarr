@@ -10,8 +10,9 @@ import { LyricsPanel } from './ColeccionLetras';
 import { clock } from '../components/marcas';
 import { reasonLabel, reasonText, reasonTone } from './sinCatalogar';
 import { qualityLong } from '../services/calidadAudio';
-import { binLabel } from './coleccionTipos';
+import { binLabel, lyricStateLabel } from './coleccionTipos';
 import { useMoment } from '../hooks/useMoment';
+import { countOf } from '../services/cifras';
 function size(bytes: number | null): string {
     if (!bytes)
         return '—';
@@ -98,7 +99,7 @@ function BinBlock({ file }: {
       <KeyValue family="coleccion" label="date" value={file.discardedAt ? moment(file.discardedAt) : '—'}/>
       <KeyValue family="coleccion" label="from" value={file.origin ?? 'put here outside Lydarr'} tone={file.origin ? undefined : 'mc-missing'}/>
       <KeyValue family="coleccion" label="size" value={size(file.audio.bytes)}/>
-      <KeyValue family="coleccion" label="reason" value={binLabel(file.reason.code)}/>
+      <KeyValue family="coleccion" label="reason" value={binLabel(file.reason.code, file.reason.detail)}/>
     </Block>);
 }
 function FileBlocks({ file, node, onDone, }: {
@@ -158,7 +159,7 @@ function FileBlocks({ file, node, onDone, }: {
       {verTags && (<TagsModal fileKey={file.id} name={file.name} tags={file.tags} editable={node !== 'review'} onDone={onDone} onClose={() => setVerTags(false)}/>)}
 
       <Block title="LYRIC">
-        <KeyValue family="coleccion" label="state" value={file.lyric.state ?? (file.lyric.on_disk ? 'on disk' : 'none')}/>
+        <KeyValue family="coleccion" label="state" value={lyricStateLabel(file.lyric)}/>
         <KeyValue family="coleccion" label="file" value={file.lyric.on_disk ? 'yes' : 'none on disk'}/>
         <Note node={node}>
           travels with: the audio — renamed and moved in the same operation
@@ -240,7 +241,7 @@ function RenamePanel({ ids, onDone }: {
       {preview && preview.length > 3 && (<p className="mc-note mono">…and {preview.length - 3} more</p>)}
       
       {rechazadas.length > 0 && (<p className="mc-selbar-fail mono">
-          {rechazadas.length} row{rechazadas.length > 1 ? 's' : ''} refused — nothing is
+          {countOf(rechazadas.length, 'row')} refused — nothing is
           renamed until every one of them is resolved
         </p>)}
 
@@ -271,7 +272,7 @@ function FileActions({ file }: {
           Open in lyric editor
         </button>
         <button className="btn" onClick={revelar} title="Copies the full canonical path, for when you want to reach the file from your own file manager.">
-          {copiada ? 'Path copied' : 'Reveal path'}
+          {copiada ? 'Path copied' : 'Copy path'}
         </button>
       </div>
       {aMano && (<input className="mc-filter mono" value={ruta} readOnly spellCheck={false} aria-label="full path" autoFocus onFocus={(event) => event.target.select()}/>)}

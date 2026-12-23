@@ -9,8 +9,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.registro import get_logger
 from app.core.settings_store import get_app_settings
-from app.db.base import utcnow
-from app.db.enums import ActionType, EntityType, FileStatus
+from app.db.base import in_values, utcnow
+from app.db.enums import ActionType, DiscardReason, EntityType, FileStatus
 from app.db.models import DiscardedFile, File, Track
 from app.services import presencia
 from app.services.historial import record_action
@@ -19,6 +19,7 @@ from app.services.reciclaje import (
     RecycleError,
     discard_file,
     empty_bins,
+    is_the_marker,
     recycle_enabled,
     recycle_names,
     recycle_root,
@@ -53,6 +54,7 @@ class Entry:
     discarded_at: str | None
     size: int | None
     registered: bool
+    reason: str | None = None
 
 
 async def record(
@@ -60,6 +62,7 @@ async def record(
     *,
     origin: str | os.PathLike[str],
     destination: str | os.PathLike[str],
+    reason: DiscardReason,
     file_id: int | None = None,
 ) -> DiscardedFile:
     target = Path(destination)
@@ -84,6 +87,7 @@ async def record(
         discarded_path_lower=clave,
         file_id=file_id,
         size=size,
+        reason=reason,
     )
     session.add(fila)
     await session.flush()
@@ -122,6 +126,7 @@ async def listing(session: AsyncSession) -> list[Entry]:
                 discarded_at=fila.discarded_at.isoformat(),
                 size=fila.size,
                 registered=True,
+                reason=fila.reason.value if fila.reason else None,
             )
         )
     for clave, ruta in sorted(en_disco.items()):
@@ -429,6 +434,8 @@ def _recorrer_papelera(carpeta: Path, encontrados: dict[str, Path]) -> None:
     for actual, _dirs, archivos in os.walk(carpeta):
         for nombre in archivos:
             ruta = Path(actual) / nombre
+            if is_the_marker(ruta, carpeta):
+                continue
             if _presence(ruta) is Presence.FILE:
                 encontrados[path_key(ruta)] = ruta
 
@@ -493,10 +500,11 @@ async def set_aside_unknown(
     *,
     unattended: bool = False,
     action: ActionType | None,
+    reason: DiscardReason,
 ) -> dict[str, Any]:
     formas = await asyncio.to_thread(comparable_forms, ruta)
     nombrado = await session.scalar(
-        select(Track.id).where(Track.lidarr_file_path_lower.in_(formas)).limit(1)
+        select(Track.id).where(in_values(Track.lidarr_file_path_lower, formas)).limit(1)
     )
     if nombrado is not None:
         log.warning("Not setting aside %s: Lidarr lists it as one of its files", ruta)
@@ -531,7 +539,7 @@ async def set_aside_unknown(
         await session.commit()
         log.info("Deleted something Lydarr did not know: %s", ruta)
         return {"path": str(ruta), "deleted": True}
-    await record(session, origin=str(ruta), destination=destino)
+    await record(session, origin=str(ruta), destination=destino, reason=reason)
     if action is not None:
         await record_action(
             session, action, detail={"from": str(ruta), "to": str(destino)}
@@ -560,3 +568,20 @@ async def turn_off_recycle_bin(session: AsyncSession) -> int:
     await session.commit()
     log.warning("Recycle bin turned off: %d files deleted for good", borrados)
     return borrados
+
+
+def bin_retention_days() -> int | None:
+    from app.core.planificador import build_schedule
+    from app.processes import p7_mantenimiento as p7
+
+    madre, _cadencia = p7.SUBTASKS[p7.TASK_CLEAN_RECYCLE]
+    settings = get_app_settings()
+    for tarea in build_schedule():
+        if tarea.name == madre:
+            corre = (
+                tarea.enabled
+                and tarea.allowed_by_environment
+                and (p7.TASK_CLEAN_RECYCLE not in settings.disabled_tasks)
+            )
+            return settings.recycle_retention_days if corre else None
+    return None

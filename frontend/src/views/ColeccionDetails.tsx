@@ -1,6 +1,6 @@
 import { useQuery } from '../api/hooks';
-import { useRef } from 'react';
-import { useEscape, useFocusTrap } from '../hooks/useVeil';
+import { Modal } from '../components/Modal';
+import { reasonLabel } from './sinCatalogar';
 interface Stats {
     total: number;
     library: number;
@@ -103,79 +103,75 @@ export function DetailsModal({ states, onClose, }: {
     };
     onClose: () => void;
 }) {
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
     const stats = useQuery<Stats>('/api/v1/collection/stats');
-    useEscape(onClose);
     const data = stats.data;
-    return (<div className="veil" onClick={onClose}>
-      <div ref={caja} className="mc-modal quaver" role="dialog" aria-modal="true" aria-labelledby="mc-modal-title" onClick={(event) => event.stopPropagation()}>
-        <div className="mc-modal-head">
-          <span className="run-title" id="mc-modal-title">
-            Collection details
-          </span>
-          <button className="btn" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
-        </div>
+    return (<Modal onClose={onClose} className="mc-modal quaver" labelledBy="mc-modal-title">
+      <div className="mc-modal-head">
+        <span className="run-title" id="mc-modal-title">
+          Collection details
+        </span>
+        <button className="btn" onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+      </div>
 
-        <div className="mc-modal-body">
-          {!data ? (<p className="mc-nothing mono">Loading…</p>) : (<>
-              <WholePicture states={states} data={data}/>
+      <div className="mc-modal-body">
+        {!data ? (<p className="mc-nothing mono">Loading…</p>) : (<>
+            <WholePicture states={states} data={data}/>
 
-              <div className="mc-detail-block">
-                <div className="mc-block mono">BY ARTIST FOLDER</div>
-              
-              <p className="mc-note mono">
-                these are Lidarr&apos;s artist folders, not your own — they are not
-                nodes of the tree and they do not navigate. A folder shows up only
-                when what is on disk is more than what Lidarr catalogues.
-              </p>
-                {data.by_artist_folder.map((folder) => (<div className="mc-stat" key={folder.name}>
-                    <span className="mc-stat-name mono">{folder.name}</span>
-                    <Bar value={folder.extra} total={folder.on_disk}/>
-                    <span className="mc-stat-n mono">
-                      {folder.extra} of {folder.on_disk}
-                    </span>
-                  </div>))}
-              </div>
+            <div className="mc-detail-block">
+              <div className="mc-block mono">BY ARTIST FOLDER</div>
+            
+            <p className="mc-note mono">
+              these are Lidarr&apos;s artist folders, not your own — they are not
+              nodes of the tree and they do not navigate. A folder shows up only
+              when what is on disk is more than what Lidarr catalogues.
+            </p>
+              {data.by_artist_folder.map((folder) => (<div className="mc-stat" key={folder.name}>
+                  <span className="mc-stat-name mono">{folder.name}</span>
+                  <Bar value={folder.extra} total={folder.on_disk}/>
+                  <span className="mc-stat-n mono">
+                    {folder.extra} of {folder.on_disk}
+                  </span>
+                </div>))}
+            </div>
 
-              <div className="mc-detail-block">
-                <div className="mc-block mono">WHY EACH FILE IS OUT</div>
-                {Object.entries(data.by_reason)
+            <div className="mc-detail-block">
+              <div className="mc-block mono">WHY EACH FILE IS OUT</div>
+              {Object.entries(data.by_reason)
                 .sort((a, b) => b[1] - a[1])
                 .map(([code, count]) => (<div className="mc-stat" key={code}>
-                      <span className="mc-stat-name mono">{code}</span>
-                      <Bar value={count} total={data.total}/>
-                      <span className="mc-stat-n mono">{count}</span>
-                    </div>))}
-                <p className="mc-note mono">
-                  Σ {Object.values(data.by_reason).reduce((a, b) => a + b, 0)} ={' '}
-                  {data.total} uncatalogued
-                </p>
-              </div>
-
-              <div className="mc-detail-block">
-                <div className="mc-block mono">WHAT IS KNOWN ABOUT THEM</div>
-                {Object.entries(data.known).map(([what, count]) => (<div className="mc-stat" key={what}>
-                    <span className="mc-stat-name mono">{what.replace('_', ' ')}</span>
+                    
+                    <span className="mc-stat-name mono">{reasonLabel({ code })}</span>
                     <Bar value={count} total={data.total}/>
-                    <span className="mc-stat-n mono">
-                      {count} / {data.total}
-                    </span>
+                    <span className="mc-stat-n mono">{count}</span>
                   </div>))}
-              </div>
-
-              
               <p className="mc-note mono">
-                A folder above is an <em>artist</em> folder; the reason
-                “no catalogued files here” is counted per <em>album</em> subfolder. Both
-                readings are true and answer different questions.
+                Σ {Object.values(data.by_reason).reduce((a, b) => a + b, 0)} ={' '}
+                {data.total} uncatalogued
               </p>
-            </>)}
-        </div>
+            </div>
 
-        <div className="mc-modal-foot mono">read only — nothing here changes anything</div>
+            <div className="mc-detail-block">
+              <div className="mc-block mono">WHAT IS KNOWN ABOUT THEM</div>
+              {Object.entries(data.known).map(([what, count]) => (<div className="mc-stat" key={what}>
+                  <span className="mc-stat-name mono">{what.replace('_', ' ')}</span>
+                  <Bar value={count} total={data.total}/>
+                  <span className="mc-stat-n mono">
+                    {count} / {data.total}
+                  </span>
+                </div>))}
+            </div>
+
+            
+            <p className="mc-note mono">
+              A folder above is an <em>artist</em> folder; the reason
+              “no catalogued files here” is counted per <em>album</em> subfolder. Both
+              readings are true and answer different questions.
+            </p>
+          </>)}
       </div>
-    </div>);
+
+      <div className="mc-modal-foot mono">read only — nothing here changes anything</div>
+    </Modal>);
 }

@@ -273,7 +273,7 @@ async def coverage_quality_cell(
         if mundo is World.LOOSE:
             continue
         clase, _alta = classify_quality(codec, profundidad)
-        if map_row_key(clase, profundidad, bitrate) != row:
+        if map_row_key(clase, codec, profundidad, bitrate) != row:
             continue
         items.append(
             {

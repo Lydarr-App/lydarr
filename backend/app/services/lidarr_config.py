@@ -1,10 +1,10 @@
 from __future__ import annotations
 import asyncio
 import logging
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients.lidarr import (
@@ -23,7 +23,7 @@ from app.core.settings_store import (
     save_app_settings,
     setting_problem,
 )
-from app.db.base import utcnow
+from app.db.base import in_values, utcnow
 from app.db.enums import (
     ActionType,
     EntityType,
@@ -34,12 +34,14 @@ from app.db.enums import (
 from app.db.models import Album, Artist, File, LidarrConfig, LidarrRootFolder, Track
 from app.db.session import session_scope
 from app.services import presencia
-from app.services.avisos_raices import report_discarded_roots
+from app.services.avisos_raices import report_discarded_roots, report_removed_mappings
 from app.services.historial import record_action
 from app.services.mensajes import clear_message, raise_message
 from app.services.rutas import (
+    is_own_root,
     is_under,
     own_folder_overlaps,
+    own_roots_apart,
     path_key,
     resolve_root_mapping,
     root_unavailable,
@@ -103,6 +105,13 @@ async def refresh(client: LidarrClient) -> RefreshResult:
     except LidarrError as error:
         log.warning("Lidarr configuration not refreshed: %s", error)
         return RefreshResult(ok=False, message=str(error))
+    try:
+        escritores: (
+            dict[str, dict[str, bool]] | None
+        ) = await client.get_metadata_writers()
+    except LidarrError as error:
+        log.info("Lidarr metadata writers not read: %s", error)
+        escritores = None
     ahora = utcnow()
     etiquetas = _parse_write_audio_tags(metadata.write_audio_tags)
     raices = _resolve_collisions(raices)
@@ -112,6 +121,7 @@ async def refresh(client: LidarrClient) -> RefreshResult:
         for clave, raiz in vistas.items()
     }
     montajes = _resolve_mount_collisions(montajes, vistas)
+    caidos = await asyncio.to_thread(_look_at_mounts, montajes.values())
     async with session_scope() as session:
         existentes = {
             path_key(fila.source_path): fila
@@ -135,7 +145,9 @@ async def refresh(client: LidarrClient) -> RefreshResult:
                 await raise_message(
                     session, MESSAGE_NO_ROOT_FOLDERS, level=MessageLevel.INFO
                 )
-            await _store_config(session, media, metadata, naming, etiquetas, ahora)
+            await _store_config(
+                session, media, metadata, naming, etiquetas, ahora, escritores
+            )
             return RefreshResult(
                 ok=True,
                 root_folders=len(existentes),
@@ -157,6 +169,15 @@ async def refresh(client: LidarrClient) -> RefreshResult:
             )
             retiradas += 1
             await session.delete(fila)
+        await _assign_mounts(
+            session,
+            [
+                (fila, montajes[clave])
+                for clave, fila in existentes.items()
+                if clave in vistas
+            ],
+            caidos,
+        )
         for clave, raiz in vistas.items():
             fila = existentes.get(clave)
             montaje = montajes[clave]
@@ -172,9 +193,6 @@ async def refresh(client: LidarrClient) -> RefreshResult:
                 )
                 fila.lidarr_id = raiz.lidarr_id
             fila.name = raiz.name
-            await retire_old_mount(session, fila.source_path, fila.path, montaje)
-            fila.path = montaje
-            fila.path_lower = path_key(montaje) if montaje else None
             fila.source_path = raiz.source_path
             fila.fetched_at = ahora
         sin_resolver = sorted(
@@ -206,7 +224,9 @@ async def refresh(client: LidarrClient) -> RefreshResult:
             )
         else:
             await clear_message(session, MESSAGE_ROOT_FOLDER_UNRESOLVED)
-        await _store_config(session, media, metadata, naming, etiquetas, ahora)
+        await _store_config(
+            session, media, metadata, naming, etiquetas, ahora, escritores
+        )
     await _persist_resolved_pairs(montajes, vistas)
     log.info(
         "Lidarr configuration read: %d root folders, recycle bin %r, audio tags %r, rename tracks %s",
@@ -251,7 +271,7 @@ async def _afectados_por(
         select(func.count())
         .select_from(Track)
         .join(Album, Album.id == Track.album_id)
-        .where(Album.artist_id.in_(ids), Track.in_catalog.is_(True))
+        .where(in_values(Album.artist_id, ids), Track.in_catalog.is_(True))
     )
     primero = min(artistas, key=lambda fila: fila.name or "")
     return {
@@ -269,12 +289,15 @@ async def _store_config(
     naming: LidarrNamingConfig,
     etiquetas: WriteAudioTags | None,
     ahora: datetime,
+    escritores: dict[str, dict[str, bool]] | None,
 ) -> None:
     fila = await session.get(LidarrConfig, _ROW_ID)
     if fila is None:
         fila = LidarrConfig(id=_ROW_ID)
         session.add(fila)
     _fill(fila, media, metadata, naming, etiquetas)
+    if escritores is not None:
+        fila.metadata_writers = escritores
     fila.fetched_at = ahora
 
 
@@ -418,11 +441,15 @@ async def current() -> LidarrConfig | None:
 
 
 async def retire_old_mount(
-    session: AsyncSession, source_path: str, antes: str | None, despues: str | None
+    session: AsyncSession,
+    source_path: str,
+    antes: str | None,
+    despues: str | None,
+    *,
+    motivo: str | None,
 ) -> int:
     if not antes or not despues or path_key(antes) == path_key(despues):
         return 0
-    motivo = await asyncio.to_thread(root_unavailable, despues)
     if motivo is not None:
         log.warning(
             "Root folder %r moved from %r to %r, but the new place cannot be used (%s): nothing under the old one is marked missing",
@@ -456,6 +483,38 @@ async def retire_old_mount(
     return len(filas)
 
 
+def _look_at_mounts(montajes: Iterable[str | None]) -> dict[str, str | None]:
+    own_roots_apart()
+    return {
+        path_key(montaje): root_unavailable(montaje) for montaje in montajes if montaje
+    }
+
+
+async def _assign_mounts(
+    session: AsyncSession,
+    cambios: list[tuple[LidarrRootFolder, str | None]],
+    caidos: Mapping[str, str | None],
+) -> int:
+    movidas = [
+        (fila, fila.path, montaje) for fila, montaje in cambios if fila.path != montaje
+    ]
+    for fila, _antes, _montaje in movidas:
+        fila.path = fila.path_lower = None
+    await session.flush()
+    for fila, antes, montaje in movidas:
+        if antes and path_key(antes) not in caidos and (not is_own_root(antes)):
+            await retire_old_mount(
+                session,
+                fila.source_path,
+                antes,
+                montaje,
+                motivo=caidos[path_key(montaje)] if montaje else None,
+            )
+        fila.path = montaje
+        fila.path_lower = path_key(montaje) if montaje else None
+    return len(movidas)
+
+
 async def resolve_stored_roots() -> int:
     filas = await root_folders()
     montajes = {
@@ -476,22 +535,21 @@ async def resolve_stored_roots() -> int:
         for fila in filas
     }
     montajes = _resolve_mount_collisions(montajes, vistas)
-    cambiadas = 0
+    caidos = await asyncio.to_thread(_look_at_mounts, montajes.values())
     async with session_scope() as session:
-        for fila in await session.scalars(select(LidarrRootFolder)):
-            montaje = montajes.get(path_key(fila.source_path))
-            if fila.path == montaje:
-                continue
-            log.info(
-                "Root folder %r now resolves to %r (was %r)",
-                fila.source_path,
-                montaje,
-                fila.path,
-            )
-            await retire_old_mount(session, fila.source_path, fila.path, montaje)
-            fila.path = montaje
-            fila.path_lower = path_key(montaje) if montaje else None
-            cambiadas += 1
+        cambios = [
+            (fila, montajes.get(path_key(fila.source_path)))
+            for fila in await session.scalars(select(LidarrRootFolder))
+        ]
+        for fila, montaje in cambios:
+            if fila.path != montaje:
+                log.info(
+                    "Root folder %r now resolves to %r (was %r)",
+                    fila.source_path,
+                    montaje,
+                    fila.path,
+                )
+        cambiadas = await _assign_mounts(session, cambios, caidos)
     await _persist_resolved_pairs(montajes, {path_key(f.source_path): f for f in filas})
     return cambiadas
 
@@ -511,6 +569,7 @@ async def _persist_resolved_pairs(
         for par in actuales
         if path_key(par[0]) != path_key(par[1]) or path_key(par[0]) in filas
     ]
+    invalidos: list[tuple[str, str, str]] = []
     for par in conservados:
         motivo = setting_problem("path_mappings", [par])
         if motivo is not None:
@@ -520,6 +579,7 @@ async def _persist_resolved_pairs(
                 par[1],
                 motivo,
             )
+            invalidos.append((par[0], par[1], motivo))
     conservados = [
         par for par in conservados if setting_problem("path_mappings", [par]) is None
     ]
@@ -559,6 +619,8 @@ async def _persist_resolved_pairs(
             session, {"path_mappings": [*conservados, *nuevos]}, check_own_folders=False
         )
         await report_discarded_roots(session)
+        if invalidos:
+            await report_removed_mappings(session, invalidos)
 
 
 async def root_folders() -> list[LidarrRootFolder]:
@@ -569,26 +631,42 @@ async def root_folders() -> list[LidarrRootFolder]:
         return list(filas)
 
 
+ProblemKind = Literal["unknown", "invalid", "taken", "missing"]
+
+
 @dataclass(frozen=True)
 class MappingProblem:
-    kind: Literal["unknown", "invalid", "taken", "missing"]
+    kind: ProblemKind
     reason: str
 
 
-def pairs_with(source_path: str, destination: str) -> list[list[str]]:
-    clave = path_key(source_path)
-    pares = [
-        list(par)
-        for par in get_app_settings().path_mappings
-        if len(par) == 2 and path_key(str(par[0])) != clave
-    ]
-    pares.append([source_path, destination])
-    return pares
+@dataclass(frozen=True)
+class FoldersCheck:
+    rows: list[LidarrRootFolder]
+    pairs: list[list[str]]
+    own_folders: list[str] | None
+    problem: MappingProblem | None = None
+    missing: Mapping[int, str] = field(default_factory=dict)
+
+    @property
+    def rejection(self) -> MappingProblem | None:
+        if self.problem is not None:
+            return self.problem
+        return next((MappingProblem("missing", r) for r in self.missing.values()), None)
 
 
-async def on_screen_pairs(
-    rows: list[LidarrRootFolder], destinos: dict[int, str]
-) -> tuple[list[list[str]], MappingProblem | None]:
+def _own_folders_clean(folders: list[str]) -> list[str]:
+    limpias = (
+        ruta.rstrip("/") or ruta[:1] for ruta in (folder.strip() for folder in folders)
+    )
+    return list(dict.fromkeys((ruta for ruta in limpias if ruta)))
+
+
+async def check_folders(
+    rows: list[LidarrRootFolder],
+    destinations: Mapping[int, str],
+    own_folders: list[str] | None = None,
+) -> FoldersCheck:
     vistas = [
         LidarrRootFolder(
             lidarr_id=fila.lidarr_id,
@@ -599,64 +677,70 @@ async def on_screen_pairs(
         for fila in rows
     ]
     pares = [list(par) for par in get_app_settings().path_mappings if len(par) == 2]
-    for lidarr_id, destino in destinos.items():
+    propias = None if own_folders is None else _own_folders_clean(own_folders)
+
+    def rechazo(kind: ProblemKind, reason: str) -> FoldersCheck:
+        return FoldersCheck(vistas, pares, propias, MappingProblem(kind, reason))
+
+    nuevas: list[LidarrRootFolder] = []
+    for lidarr_id, escrito in destinations.items():
         vista = next((v for v in vistas if v.lidarr_id == lidarr_id), None)
-        if (
-            vista is not None
-            and vista.path
-            and (path_key(destino.strip()) == path_key(vista.path))
-        ):
-            continue
-        problema = await mapping_problem(vistas, lidarr_id, destino)
-        if problema is not None:
-            return ([], problema)
-        assert vista is not None
-        vista.path = destino.strip()
+        if vista is None:
+            return rechazo(
+                "unknown", "That root folder is not one of the ones Lidarr declares."
+            )
+        destino = escrito.strip()
+        if not destino:
+            return rechazo("invalid", "localPath cannot be empty.")
         clave = path_key(vista.source_path)
         pares = [par for par in pares if path_key(str(par[0])) != clave]
-        pares.append([vista.source_path, vista.path])
-    return (pares, None)
-
-
-async def mapping_problem(
-    rows: list[LidarrRootFolder], lidarr_id: int, destination: str
-) -> MappingProblem | None:
-    fila = next((item for item in rows if item.lidarr_id == lidarr_id), None)
-    if fila is None:
-        return MappingProblem(
-            "unknown", "That root folder is not one of the ones Lidarr declares."
-        )
-    destino = destination.strip()
-    if not destino:
-        return MappingProblem("invalid", "localPath cannot be empty.")
-    pares = pairs_with(fila.source_path, destino)
-    problema = setting_problem("path_mappings", pares)
-    if problema is not None:
-        return MappingProblem("invalid", problema)
-    clave = path_key(fila.source_path)
-    ocupada = next(
-        (
-            otra
-            for otra in rows
-            if path_key(otra.source_path) != clave
-            and otra.path
-            and (path_key(otra.path) == path_key(destino))
-        ),
-        None,
-    )
-    if ocupada is not None:
-        return MappingProblem(
-            "taken",
-            f"{destino} is already where {ocupada.source_path} is mounted. Two root folders cannot be the same folder: everything under one of them would be looked for under the other, and its files would come out as uncataloged.",
-        )
-    cambio = {"path_mappings": pares}
+        pares.append([vista.source_path, destino])
+        vista.path = destino
+        nuevas.append(vista)
+    cambio: dict[str, Any] = {}
+    if destinations:
+        cambio["path_mappings"] = pares
+    if propias is not None:
+        cambio["own_root_folders"] = propias
+    for campo, valor in cambio.items():
+        problema = setting_problem(campo, valor)
+        if problema is not None:
+            return rechazo("invalid", problema)
+    for vista in nuevas:
+        for otra in vistas:
+            if otra is vista or not otra.path or (not vista.path):
+                continue
+            if path_key(otra.path) == path_key(vista.path):
+                return rechazo(
+                    "taken",
+                    f"{vista.path} is already where {otra.source_path} is mounted. Two root folders cannot be the same folder: everything under one of them would be looked for under the other, and its files would come out as uncataloged.",
+                )
     problema = own_folders_text_problem(cambio)
     if problema is not None:
-        return MappingProblem("invalid", problema)
-    if (
-        await asyncio.to_thread(own_folders_resolved_problem, cambio) is not None
-        or await asyncio.to_thread(presencia.presence, destino)
-        is not presencia.Presence.DIR
-    ):
-        return MappingProblem("missing", unusable_folder_reason(destino))
-    return None
+        return rechazo("invalid", problema)
+    cambian = {path_key(vista.source_path) for vista in nuevas}
+    resto = [par for par in pares if path_key(str(par[0])) not in cambian]
+    for hasta, ruta in enumerate(propias or [], start=1):
+        assert propias is not None
+        problema = await asyncio.to_thread(
+            own_folders_resolved_problem,
+            {"path_mappings": resto, "own_root_folders": propias[:hasta]},
+        )
+        if problema is not None:
+            return rechazo("missing", problema)
+        if (
+            await asyncio.to_thread(presencia.presence, ruta)
+            is not presencia.Presence.DIR
+        ):
+            return rechazo("missing", unusable_folder_reason(ruta))
+    sin_carpeta: dict[int, str] = {}
+    for vista in nuevas:
+        assert vista.path is not None
+        suyo = {**cambio, "path_mappings": [[vista.source_path, vista.path]]}
+        if (
+            await asyncio.to_thread(own_folders_resolved_problem, suyo) is not None
+            or await asyncio.to_thread(presencia.presence, vista.path)
+            is not presencia.Presence.DIR
+        ):
+            sin_carpeta[vista.lidarr_id] = unusable_folder_reason(vista.path)
+    return FoldersCheck(vistas, pares, propias, missing=sin_carpeta)

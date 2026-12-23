@@ -13,27 +13,19 @@ from app.services.lrc import (
     is_instrumental_lrc,
     is_plain_file,
     parse_lyric_file,
-    readable_lrc,
+    read_lrc_bytes,
     strip_lrc_header,
     unix_newlines,
     validate_lrc,
 )
 from app.services.otra_version import ends_early, runs_past
-from app.services.rutas import PathValidationError, validate_within_root
 
 _LRCLIB_ID_DIGITOS = len(str(SQLITE_MAX_INT))
 
 
 def read_foreign(target: Path):
-    if readable_lrc(target) is None:
-        return None
-    try:
-        target = validate_within_root(target)
-    except PathValidationError:
-        return None
-    try:
-        crudo = target.read_bytes()
-    except OSError:
+    crudo = read_lrc_bytes(target, within_root=True)
+    if crudo is None:
         return None
     try:
         texto = crudo.decode("utf-8-sig")

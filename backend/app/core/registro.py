@@ -8,6 +8,7 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.core.config import get_settings
 from app.core.settings_store import SENSITIVE_KEYS, get_app_settings
@@ -74,7 +75,8 @@ _MIN_SECRET_LENGTH = 8
 _SECRET_PATTERN = re.compile(
     "(?i)\\b(apikey|api_key|x-api-key|webhook_token|token|password|secret)(\\s*[=:]\\s*)([^\\s&\\\"',;|]{6,})"
 )
-_URL_CREDENTIALS = re.compile("(://[^/\\s@:]*:)([^/\\s@]+)(@)")
+_URL_CREDENTIALS = re.compile("(://[^/\\s@:]*:)([^/\\s]+)(@)")
+_LEASE_IN_PATH = re.compile("(/playback/leases/)([^/\\s?#\\\"']+)")
 _MASK = "•" * 12
 _REMEMBERED_LIMIT = 8
 _remembered_secrets: deque[str] = deque(maxlen=_REMEMBERED_LIMIT)
@@ -96,10 +98,34 @@ def mask_value(value: str) -> str:
     return f"{_MASK}{value[-4:]}"
 
 
+UPDATE_SERVICE_MASK = "[update service]"
+
+
+def _hide_update_service(text: str, url: str) -> str:
+    url = url.strip()
+    if not url:
+        return text
+    if url in text:
+        text = text.replace(url, UPDATE_SERVICE_MASK)
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return text
+    if not host or host.lower() not in text.lower():
+        return text
+    nombre = re.escape(host)
+    if "." in host or ":" in host:
+        patron = f"(?<![A-Za-z0-9.-]){nombre}(?![A-Za-z0-9-]|\\.[A-Za-z0-9])"
+    else:
+        patron = f"""(?:(?<=://)|(?<=@)){nombre}(?![A-Za-z0-9.-])|(?<=')(?:{nombre})(?=')|(?<=\\")(?:{nombre})(?=\\")|(?<![A-Za-z0-9.-]){nombre}(?=:\\d)"""
+    return re.sub(patron, UPDATE_SERVICE_MASK, text, flags=re.IGNORECASE)
+
+
 def mask_secrets(text: str) -> str:
     if not text:
         return text
     settings = get_app_settings()
+    text = _hide_update_service(text, str(settings.update_check_url or ""))
     conocidos = [str(getattr(settings, key, "") or "") for key in SENSITIVE_KEYS]
     conocidos.extend(_remembered_secrets)
     for secret in sorted(set(conocidos), key=len, reverse=True):
@@ -109,6 +135,7 @@ def mask_secrets(text: str) -> str:
         lambda match: f"{match.group(1)}{mask_value(match.group(2))}{match.group(3)}",
         text,
     )
+    text = _LEASE_IN_PATH.sub(lambda match: f"{match.group(1)}{_MASK}", text)
     return _SECRET_PATTERN.sub(
         lambda match: f"{match.group(1)}{match.group(2)}{mask_value(match.group(3))}",
         text,

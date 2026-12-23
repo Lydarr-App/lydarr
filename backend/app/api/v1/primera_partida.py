@@ -4,16 +4,16 @@ import os
 from pathlib import Path
 from typing import Any
 from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from app.api.deps import Session
+from app.api.v1.conexion import FoldersBody
 from app.core.registro import get_logger
 from app.core.settings_store import get_app_settings, save_app_settings
-from app.db.models import LidarrRootFolder, Task
+from app.db.models import Task
 from app.processes import p1_sincronizacion
 from app.services import lidarr_config, presencia, primera_partida
 from app.services.pasadas import REFRESH_LOCKS
-from app.services.rutas import path_key, touches_lydarr_data
+from app.services.rutas import touches_lydarr_data
 from app.services.tareas import TaskBusy, lock_is_live_clause
 
 log = get_logger("FirstRun")
@@ -33,54 +33,24 @@ async def close_setup(session: Session) -> dict[str, Any]:
     return primera_partida.status()
 
 
-class OnScreenMapping(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-    lidarr_id: int = Field(alias="lidarrId")
-    local_path: str = Field(alias="localPath")
-
-
-class TestFoldersBody(BaseModel):
-    mappings: list[OnScreenMapping] = []
-
-
 @router.post("/setup/test-folders", summary="Read one file in each Lidarr root folder")
-async def test_folders(body: TestFoldersBody | None = None) -> dict[str, Any]:
+async def test_folders(body: FoldersBody | None = None) -> dict[str, Any]:
     filas = await lidarr_config.root_folders()
-    en_pantalla = {m.lidarr_id: m.local_path for m in (body.mappings if body else [])}
-    if body and len(en_pantalla) != len(body.mappings):
+    carpetas = body or FoldersBody()
+    destinos = carpetas.destinations()
+    comprobado = await lidarr_config.check_folders(
+        filas, destinos, carpetas.own_folders
+    )
+    if comprobado.problem is not None:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "mappings names the same root folder twice.",
+            status.HTTP_422_UNPROCESSABLE_CONTENT, comprobado.problem.reason
         )
+    sin_carpeta = comprobado.missing
     guardados = {fila.lidarr_id: fila.path for fila in filas}
-    en_pantalla = {
-        lidarr_id: destino
-        for lidarr_id, destino in en_pantalla.items()
-        if guardados.get(lidarr_id) is None
-        or path_key(destino.strip()) != path_key(guardados[lidarr_id])
-    }
-    vistas = [
-        LidarrRootFolder(
-            lidarr_id=fila.lidarr_id,
-            name=fila.name,
-            source_path=fila.source_path,
-            path=fila.path,
-        )
-        for fila in filas
-    ]
-    sin_carpeta: dict[int, str] = {}
-    for lidarr_id, destino in en_pantalla.items():
-        problema = await lidarr_config.mapping_problem(vistas, lidarr_id, destino)
-        if problema is not None and problema.kind != "missing":
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, problema.reason)
-        if problema is not None:
-            sin_carpeta[lidarr_id] = problema.reason
-        vista = next((v for v in vistas if v.lidarr_id == lidarr_id))
-        vista.path = destino.strip()
     plazo = get_app_settings().disk_space_timeout_s
     raices = []
-    for fila in vistas:
-        de_pantalla = fila.lidarr_id in en_pantalla
+    for fila in comprobado.rows:
+        de_pantalla = fila.path != guardados[fila.lidarr_id]
         base = {"lidarrPath": fila.source_path, "localPath": fila.path, "file": None}
         if fila.lidarr_id in sin_carpeta:
             raices.append(

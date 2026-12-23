@@ -15,15 +15,23 @@ export function isLossyClass(clase: string | null | undefined): boolean {
 function conPerdida(partes: PartesDeCalidad): boolean {
     return partes.lossy ?? !partes.bit_depth;
 }
-const DSD64_HZ = 2822400;
+const SERIES_DSD = [64, 128, 256, 512, 1024];
 function esDsd(partes: PartesDeCalidad): boolean {
     const codec = (partes.codec ?? '').toLowerCase();
     const formato = (partes.format ?? '').toLowerCase();
     return codec.startsWith('dsd') || formato === 'dsf' || formato === 'dff' || partes.bit_depth === 1;
 }
 function dsd(sampleRate: number): string {
-    const hz = sampleRate < DSD64_HZ ? sampleRate * 8 : sampleRate;
-    return `DSD${Math.round(hz / 44100)}`;
+    const hz = sampleRate * 8;
+    for (const [base, familia] of [
+        [44100, ''],
+        [48000, ' (48k)'],
+    ] as const) {
+        const serie = hz / base;
+        if (SERIES_DSD.includes(serie))
+            return `DSD${serie}${familia}`;
+    }
+    return `DSD ${Number((hz / 1000000).toFixed(3))} MHz`;
 }
 export function qualityCompact(partes: PartesDeCalidad): string {
     if (esDsd(partes) && partes.sample_rate)
@@ -44,6 +52,8 @@ export function qualityShort(partes: PartesDeCalidad): string {
 }
 export function qualityLong(partes: PartesDeCalidad): string {
     const lista = [(partes.codec ?? '').toUpperCase()];
+    if (esDsd(partes) && partes.sample_rate)
+        return [...lista, dsd(partes.sample_rate)].filter(Boolean).join(' · ');
     if (conPerdida(partes) && partes.bitrate)
         lista.push(`${kbps(partes.bitrate)} kbps`);
     if (partes.bit_depth)

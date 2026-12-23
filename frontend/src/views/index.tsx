@@ -14,6 +14,7 @@ const Problems = lazy(() => import('./Problems').then((m) => ({ default: m.Probl
 const Review = lazy(() => import('./Review').then((m) => ({ default: m.Review })));
 const SettingsView = lazy(() => import('./settings').then((m) => ({ default: m.SettingsView })));
 const Tasks = lazy(() => import('./Tasks').then((m) => ({ default: m.Tasks })));
+const Backup = lazy(() => import('./Backup').then((m) => ({ default: m.Backup })));
 const EmptyFolders = lazy(() => import('./EmptyFolders').then((m) => ({ default: m.EmptyFolders })));
 const MyCollection = lazy(() => import('./MyCollection').then((m) => ({ default: m.MyCollection })));
 const FULL_HEIGHT_VIEWS = new Set(['uncataloged']);
@@ -48,6 +49,8 @@ function vista(route: Route): ReactNode {
             return <ApiAndWebhooks tab={param}/>;
         case 'tasks':
             return <Tasks />;
+        case 'backup':
+            return <Backup />;
         case 'messages':
             return <Messages />;
         case 'history':

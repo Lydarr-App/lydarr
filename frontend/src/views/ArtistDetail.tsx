@@ -1,7 +1,7 @@
 import { Fragment, useState } from 'react';
-import { useQuery } from '../api/hooks';
-import { DETAIL_LOCKS, anyRunning, useRunningTasks } from '../hooks/useRunningTasks';
+import { useDetailQuery } from '../hooks/useDetailQuery';
 import type { ArtistSummary } from '../api/types';
+import { AliasHint, type AliasHintData } from '../components/AliasHint';
 import { ActionBar } from '../components/ActionBar';
 import { Mbid } from '../components/Mbid';
 import { Cover } from '../components/Cover';
@@ -10,8 +10,8 @@ import { LyricBar, spreadTitle } from '../components/LyricBar';
 import { GroupHead } from '../components/GroupHead';
 import { Placeholder } from '../components/Placeholder';
 import { href, navigate } from '../router';
+import { countOf, formatCount } from '../services/cifras';
 import { groupByType, toggle } from './agrupado';
-import { DETAIL_REFRESH_MS } from '../services/sondeo';
 export interface AlbumSummary {
     id: number;
     title: string;
@@ -39,13 +39,13 @@ type ArtistDetailData = ArtistSummary & {
     path: string | null;
     genres: string[] | null;
     overview: string | null;
+    alias_hint: AliasHintData | null;
     albums: AlbumSummary[];
 };
 export function ArtistDetail({ id }: {
     id: string;
 }) {
-    const corriendo = useRunningTasks();
-    const artist = useQuery<ArtistDetailData>(`/api/v1/artists/${encodeURIComponent(id)}`, undefined, anyRunning(corriendo, DETAIL_LOCKS) ? DETAIL_REFRESH_MS : undefined);
+    const artist = useDetailQuery<ArtistDetailData>(`/api/v1/artists/${encodeURIComponent(id)}`);
     const [onlyDownloaded, setOnlyDownloaded] = useState(false);
     const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
     if (!artist.data)
@@ -78,15 +78,15 @@ export function ArtistDetail({ id }: {
         </div>
         <div className="detail-kpis">
           
-          <DetailKpi label="Albums" value={String(data.albums.length)} sub="in the catalogue"/>
+          <DetailKpi label="Albums" value={formatCount(data.albums.length)} sub="in the catalogue"/>
           <DetailKpi label="Audio files" value={<>
-                {data.catalog_tracks_with_file}
-                <span className="detail-kpi-of"> / {data.catalog_tracks_total}</span>
-              </>} sub="have an audio file" detail={`${data.catalog_tracks_with_file} of ${data.catalog_tracks_total} tracks in the Lidarr catalogue have a file on disk · ${data.albums.length} albums`}/>
+                {formatCount(data.catalog_tracks_with_file)}
+                <span className="detail-kpi-of"> / {formatCount(data.catalog_tracks_total)}</span>
+              </>} sub="have an audio file" detail={`${formatCount(data.catalog_tracks_with_file)} of ${countOf(data.catalog_tracks_total, 'track')} in the Lidarr catalogue have a file on disk · ${countOf(data.albums.length, 'album')}`}/>
           
           <DetailKpi label="Lyrics on disk" value={<>
-                {data.lyrics_written}
-                <span className="detail-kpi-of"> / {data.lyrics_possible}</span>
+                {formatCount(data.lyrics_written)}
+                <span className="detail-kpi-of"> / {formatCount(data.lyrics_possible)}</span>
               </>} sub={data.lyrics_note} detail={data.lyrics_detail} waiting={data.lyrics_expected_on_disk > data.lyrics_written} bar={{
             written: data.lyrics_written,
             waiting: data.lyrics_expected_on_disk - data.lyrics_written,
@@ -96,9 +96,12 @@ export function ArtistDetail({ id }: {
         <ActionBar scope="artists" id={id} name={data.name} onDone={artist.reload}/>
       </div>
 
+      <AliasHint key={data.id} artistId={data.id} hint={data.alias_hint} onSaved={artist.reload}/>
+
       <div className="toolbar">
         <span className="toolbar-count mono">
-          {data.albums.length} albums · {withoutFiles} with nothing downloaded
+          {countOf(data.albums.length, 'album')} · {formatCount(withoutFiles)} with nothing
+          downloaded
         </span>
         <div className="toolbar-spacer"/>
         {withoutFiles > 0 && (<button className="btn" onClick={() => setOnlyDownloaded(!onlyDownloaded)}>
@@ -137,10 +140,12 @@ export function ArtistDetail({ id }: {
                 <td className="mono cell-data is-key">{album.files_total || '—'}</td>
                 <td>
                   
-                  {album.files_total > 0 ? (<div className="metric" title={`${album.files_with_lyrics} of ${album.files_total} files have a lyric · ${spreadTitle(album)}`}>
+                  {album.files_total > 0 ? (<div className="metric" title={`${album.files_with_lyrics} of ${album.files_total - album.instrumental} files that can have a lyric have one · ${spreadTitle(album)}`}>
                       <LyricBar data={album} className="album-bar"/>
                       <span className="mono metric-value">
-                        {album.coverage_pct.toFixed(0)}%
+                        {album.files_total > album.instrumental
+                            ? `${album.coverage_pct.toFixed(0)}%`
+                            : '—'}
                       </span>
                     </div>) : (<span className="mono cell-data metric-absent" title="Nothing to search: this album has no files on disk">
                       no files
@@ -158,7 +163,7 @@ export function ArtistDetail({ id }: {
 
       {pending > 0 && (<div className="note">
           <strong>
-            {pending} catalogued {pending === 1 ? 'track has' : 'tracks have'} no file on disk.
+            {countOf(pending, 'catalogued track')} {pending === 1 ? 'has' : 'have'} no file on disk.
           </strong>{' '}
           {pending === 1 ? 'It is' : 'They are'} pending in Lidarr, not missing lyrics — nothing is
           searched for {pending === 1 ? 'it' : 'them'}, because without the file the real duration

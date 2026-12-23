@@ -1,5 +1,6 @@
 import type { Route } from '../router';
 import { enTabla } from '../services/tabla';
+import { LogOut } from './LogOut';
 const TITLES: Record<string, [
     string,
     string
@@ -20,16 +21,21 @@ const TITLES: Record<string, [
     ],
     api: ['API & webhooks', 'how other apps talk to Lydarr, and whether they are doing it'],
     tasks: ['Tasks', 'scheduled maintenance. Nightly tasks are staggered on purpose, and they run in order'],
+    backup: ['Backup', 'copies of the database · restoring one restarts Lydarr'],
     messages: ['Messages', 'conditions that need attention · cleared when resolved'],
     history: ['History', 'every action with a consequence · purged by age'],
-    logs: ['Logs', 'rotating technical log in /config/logs · secrets are masked before writing'],
+    logs: ['Logs', 'rotating technical log · secrets are masked before writing'],
     settings: ['Settings', "Lydarr's own configuration"],
     about: ['About', 'version, paths and external tools'],
     editor: ['Lyric editor', 'planned for a later version'],
     contribute: ['Contribute to LRCLIB', 'planned for a later version'],
 };
-export function Header({ route }: {
+export function Header({ route, logOut, }: {
     route: Route;
+    logOut?: {
+        username: string | null;
+        onSignedOut: () => void;
+    };
 }) {
     const vista = route.view || 'artists';
     const [title, subtitle] = enTabla(TITLES, vista) ?? [
@@ -42,5 +48,6 @@ export function Header({ route }: {
         <h1 className="header-title">{title}</h1>
         <span className="header-subtitle mono">{subtitle}</span>
       </div>
+      {logOut && <LogOut {...logOut}/>}
     </header>);
 }

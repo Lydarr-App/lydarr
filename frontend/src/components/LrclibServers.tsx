@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import type { Prueba as PruebaDelForm } from '../hooks/useFormulario';
 import { useLrclibTest } from '../hooks/usePruebasDeServicio';
-import { useEscape, useFocusTrap } from '../hooks/useVeil';
+import { Modal } from './Modal';
 const LRCLIB_MIRRORS_MAX = 2;
 interface Fila {
     server: string;
@@ -80,9 +80,6 @@ function EditarServidores({ mirrors, official, onClose, onChange, }: {
     onClose: () => void;
     onChange: (mirrors: string[], official: string) => void;
 }) {
-    const caja = useRef<HTMLDivElement>(null);
-    useFocusTrap(caja);
-    useEscape(onClose);
     const [propios, setPropios] = useState(mirrors);
     const [oficial, setOficial] = useState(official);
     function cambiar(siguientes: string[]) {
@@ -98,52 +95,50 @@ function EditarServidores({ mirrors, official, onClose, onChange, }: {
         onChange(propios, oficial);
         onClose();
     }
-    return (<div className="veil">
-      <div ref={caja} className="modal modal-narrow" role="dialog" aria-modal="true" aria-label="LRCLIB servers">
-        <div className="modal-head">
-          <span className="label">LRCLIB servers</span>
-        </div>
-        <div className="modal-text">
-          <p className="modal-note">
-            Lydarr asks them in this order. Up to two of your own, then lrclib.net, which is
-            always up to date.
-          </p>
-          <div className="lrclib-servers-edit">
-            {propios.map((servidor, indice) => (<div className="lrclib-servers-row" key={indice}>
-                <span className="mono lrclib-servers-n">{indice + 1}</span>
-                <input className="input mono" value={servidor} placeholder="http://lrclib:3300" spellCheck={false} aria-label={`LRCLIB server ${indice + 1}`} onChange={(event) => cambiar(propios.map((item, i) => (i === indice ? event.target.value : item)))}/>
-                <span className="lrclib-servers-actions">
-                  <button type="button" className="btn" disabled={indice === 0} aria-label={`Move server ${indice + 1} up`} onClick={() => mover(indice, -1)}>
-                    ↑
-                  </button>
-                  <button type="button" className="btn" disabled={indice === propios.length - 1} aria-label={`Move server ${indice + 1} down`} onClick={() => mover(indice, 1)}>
-                    ↓
-                  </button>
-                  <button type="button" className="btn" aria-label={`Remove server ${indice + 1}`} onClick={() => cambiar(propios.filter((_, i) => i !== indice))}>
-                    ×
-                  </button>
-                </span>
-              </div>))}
-            <div className="lrclib-servers-row">
-              <span className="mono lrclib-servers-n">{propios.length + 1}</span>
-              <input className="input mono" value={oficial} placeholder="https://lrclib.net" spellCheck={false} aria-label="Official LRCLIB server" onChange={(event) => {
+    return (<Modal onClose={onClose} outside={false} className="modal modal-narrow" label="LRCLIB servers">
+      <div className="modal-head">
+        <span className="label">LRCLIB servers</span>
+      </div>
+      <div className="modal-text">
+        <p className="modal-note">
+          Lydarr asks them in this order. Up to two of your own, then lrclib.net, which is
+          always up to date.
+        </p>
+        <div className="lrclib-servers-edit">
+          {propios.map((servidor, indice) => (<div className="lrclib-servers-row" key={indice}>
+              <span className="mono lrclib-servers-n">{indice + 1}</span>
+              <input className="input mono" value={servidor} placeholder="http://lrclib:3300" spellCheck={false} aria-label={`LRCLIB server ${indice + 1}`} onChange={(event) => cambiar(propios.map((item, i) => (i === indice ? event.target.value : item)))}/>
+              <span className="lrclib-servers-actions">
+                <button type="button" className="btn" disabled={indice === 0} aria-label={`Move server ${indice + 1} up`} onClick={() => mover(indice, -1)}>
+                  ↑
+                </button>
+                <button type="button" className="btn" disabled={indice === propios.length - 1} aria-label={`Move server ${indice + 1} down`} onClick={() => mover(indice, 1)}>
+                  ↓
+                </button>
+                <button type="button" className="btn" aria-label={`Remove server ${indice + 1}`} onClick={() => cambiar(propios.filter((_, i) => i !== indice))}>
+                  ×
+                </button>
+              </span>
+            </div>))}
+          <div className="lrclib-servers-row">
+            <span className="mono lrclib-servers-n">{propios.length + 1}</span>
+            <input className="input mono" value={oficial} placeholder="https://lrclib.net" spellCheck={false} aria-label="Official LRCLIB server" onChange={(event) => {
             setOficial(event.target.value);
         }}/>
-              <span className="mono lrclib-servers-tag">official · always last</span>
-            </div>
+            <span className="mono lrclib-servers-tag">official · always last</span>
           </div>
-          {propios.length < LRCLIB_MIRRORS_MAX && (<button type="button" className="btn" onClick={() => cambiar([...propios, ''])}>
-              + Add a server
-            </button>)}
         </div>
-        <div className="modal-foot">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn btn-primary" onClick={aplicar}>
-            Apply
-          </button>
-        </div>
+        {propios.length < LRCLIB_MIRRORS_MAX && (<button type="button" className="btn" onClick={() => cambiar([...propios, ''])}>
+            + Add a server
+          </button>)}
       </div>
-    </div>);
+      <div className="modal-foot">
+        <button type="button" className="btn" onClick={onClose}>
+          Cancel
+        </button>
+        <button type="button" className="btn btn-primary" onClick={aplicar}>
+          Apply
+        </button>
+      </div>
+    </Modal>);
 }

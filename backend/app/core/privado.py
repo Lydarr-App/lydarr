@@ -6,7 +6,8 @@ from app.core.registro import get_logger
 log = get_logger("Backup")
 MODO = 384
 SIDECARS = ("-wal", "-shm", "-journal")
-_PATRONES = ("lydarr_*", ".lydarr_*")
+BACKUP_PREFIX = "lydarr_"
+_PATRONES = (f"{BACKUP_PREFIX}*", f".{BACKUP_PREFIX}*")
 
 
 def nuevo_privado(ruta: Path) -> None:

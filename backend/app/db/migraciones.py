@@ -10,8 +10,9 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from app.core.config import get_settings
-from app.core.privado import SIDECARS, nuevo_privado
+from app.core.privado import BACKUP_PREFIX, SIDECARS, nuevo_privado
 from app.core.registro import get_logger, mask_secrets
+from app.core.settings_store import host_config_path
 from app.services import presencia
 
 _BACKEND = Path(__file__).resolve().parents[2]
@@ -42,17 +43,17 @@ def quick_check(database: Path) -> list[str]:
     return [] if problemas == ["ok"] else problemas
 
 
-def _config() -> Config:
+def alembic_config() -> Config:
     return Config(str(_BACKEND / "alembic.ini"))
 
 
 def upgrade_to_head() -> None:
     settings = get_settings()
     settings.ensure_db_directory()
-    command.upgrade(_config(), "head")
+    command.upgrade(alembic_config(), "head")
 
 
-def _revision(database: Path) -> str | None:
+def revision_of(database: Path) -> str | None:
     with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as conexion:
         tablas = {
             nombre
@@ -66,18 +67,34 @@ def _revision(database: Path) -> str | None:
     return None if fila is None else str(fila[0])
 
 
-def _known(script: ScriptDirectory, revision: str) -> bool:
+def _previous_version(database: Path) -> str | None:
+    from app import __version__
+
+    try:
+        with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as conexion:
+            fila = conexion.execute(
+                "SELECT version FROM app_versions WHERE version != ? ORDER BY last_started_at DESC LIMIT 1",
+                (__version__,),
+            ).fetchone()
+    except sqlite3.Error:
+        return None
+    return None if fila is None else str(fila[0])
+
+
+def known_revision(script: ScriptDirectory, revision: str) -> bool:
     try:
         return script.get_revision(revision) is not None
     except Exception:
         return False
 
 
-def _backup_before_migrating(database: Path, backups: Path, stamp: str) -> Path:
+def backup_copy(
+    database: Path, backups: Path, stamp: str, kind: str = "pre_migration"
+) -> Path:
     from app import __version__
 
     backups.mkdir(parents=True, exist_ok=True)
-    destino = backups / f"lydarr_pre_migration_v{__version__}_{stamp}.db"
+    destino = backups / f"{BACKUP_PREFIX}{kind}_v{__version__}_{stamp}.db"
     temporal = backups / f".{destino.name}.tmp"
     try:
         nuevo_privado(temporal)
@@ -99,7 +116,7 @@ def _remove_sidecars(database: Path) -> None:
         Path(f"{database}{sufijo}").unlink(missing_ok=True)
 
 
-def _restore(backup: Path, database: Path) -> None:
+def restore_copy(backup: Path, database: Path) -> None:
     temporal = database.with_name(f".{database.name}.restore.tmp")
     try:
         nuevo_privado(temporal)
@@ -116,17 +133,17 @@ def open_database(config: Config | None = None) -> Unavailable | None:
     from app.core.registro import local_now
 
     settings = get_settings()
-    config = config or _config()
+    config = config or alembic_config()
     database = settings.database_path
     try:
         settings.ensure_db_directory()
         script = ScriptDirectory.from_config(config)
         head = script.get_current_head()
         habia = presencia.exists(database)
-        host_previo = settings.config_dir / "config.xml"
+        host_previo = host_config_path()
         habia_host = presencia.exists(host_previo)
         existe = presencia.is_file(database) and database.stat().st_size > 0
-        actual = _revision(database) if existe else None
+        actual = revision_of(database) if existe else None
     except (OSError, sqlite3.DatabaseError) as error:
         log.error("The database at %s cannot be opened: %s", database, error)
         return Unavailable(
@@ -134,14 +151,16 @@ def open_database(config: Config | None = None) -> Unavailable | None:
         )
     if actual is not None and actual == head:
         return None
-    if actual is not None and (not _known(script, actual)):
+    if actual is not None and (not known_revision(script, actual)):
         log.error(
             "The database at %s is at revision %s, which this version of Lydarr does not know: it comes from a newer version. Nothing was changed",
             database,
             actual,
         )
+        mas_nueva = _previous_version(database)
+        cual = f"Lydarr {mas_nueva}" if mas_nueva else "the newer version"
         return Unavailable(
-            f"The database at {database} comes from a newer version of Lydarr (revision {actual}), so this one cannot use it. Nothing was changed. Run the newer version, or restore a backup made by this one from {settings.backups_path}."
+            f"The database at {database} comes from a newer version of Lydarr (revision {actual}), so this one cannot use it. Nothing was changed. Run {cual}, or restore a backup made by this one from {settings.backups_path}."
         )
     respaldo: Path | None = None
     if existe:
@@ -156,7 +175,7 @@ def open_database(config: Config | None = None) -> Unavailable | None:
             )
         stamp = local_now().strftime("%Y%m%d_%H%M%S")
         try:
-            respaldo = _backup_before_migrating(database, settings.backups_path, stamp)
+            respaldo = backup_copy(database, settings.backups_path, stamp)
         except (OSError, sqlite3.Error) as error:
             log.error(
                 "The backup before migrating failed, so nothing was migrated: %s", error
@@ -197,7 +216,7 @@ def _undo(
             return Unavailable(
                 f"Creating the database at {database} failed ({motivo}). What was created was removed, so the next start begins clean."
             )
-        _restore(respaldo, database)
+        restore_copy(respaldo, database)
     except OSError as fallo:
         log.error(
             "The database could not be restored from %s: %s. Restore it by hand",
@@ -210,8 +229,14 @@ def _undo(
     log.error("The database was restored from %s, as it was before migrating", respaldo)
     from app import __version__
 
+    anterior = _previous_version(database)
+    volver = (
+        f"set the Lydarr image back to {anterior}, the version you had before."
+        if anterior
+        else "set the Lydarr image back to the version you had before."
+    )
     return Unavailable(
-        f"Updating your database for Lydarr {__version__} failed.\n\nYour data is safe: the database was restored from {respaldo}, as it was before. This version of Lydarr cannot run on it.\n\nTo get Lydarr running again:\n1. In your docker-compose file, set the Lydarr image back to the version you had before.\n2. Run: docker compose pull && docker compose up -d\n\nTo report it, include the technical log from {get_settings().logs_dir / 'lydarr.txt'}.\n\nTechnical detail: database revision {head}, {motivo}."
+        f"Updating your database for Lydarr {__version__} failed.\n\nYour data is safe: the database was restored from {respaldo}, as it was before. This version of Lydarr cannot run on it.\n\nTo get Lydarr running again:\n1. In your docker-compose file, {volver}\n2. Run: docker compose pull && docker compose up -d\n\nTo report it, include the technical log from {get_settings().logs_dir / 'lydarr.txt'}.\n\nTechnical detail: database revision {head}, {motivo}."
     )
 
 

@@ -50,11 +50,14 @@ def last_failure() -> CheckFailure | None:
     return _failure
 
 
-def _fallo(reason: str) -> None:
+def _fallo(reason: str, detail: str | None = None) -> None:
     global _failure
     from app.db.base import utcnow
 
     _failure = CheckFailure(at=utcnow(), reason=reason)
+    log.warning(
+        "Could not check for updates: %s%s", reason, f" ({detail})" if detail else ""
+    )
 
 
 def seconds_until_next_check() -> float | None:
@@ -86,9 +89,6 @@ def _espera_del_limite(response: httpx.Response) -> float:
 async def check_for_update() -> Release | None:
     global _latest, _failure, _no_antes_de
     settings = get_app_settings()
-    if not settings.update_check_url.strip():
-        _failure = None
-        return None
     if asked_recently():
         log.debug("Asked for the latest release a moment ago; not asking again yet")
         return _latest
@@ -107,23 +107,19 @@ async def check_for_update() -> Release | None:
         ):
             espera = _espera_del_limite(response)
             _no_antes_de = time.monotonic() + espera
-            log.debug("Update check was limited; not asking for %.0f s", espera)
             _fallo(
                 f"the release service answered {response.status_code}; not asking again for {round(espera / 60) or 1} min"
             )
             return None
         if response.status_code != httpx.codes.OK:
-            log.debug("Update check returned %d", response.status_code)
             _fallo(f"the release service answered {response.status_code}")
             return None
         payload = response.json()
     except httpx.RequestError as error:
-        log.debug("Could not check for updates: %s", error)
-        _fallo("the release service did not answer")
+        _fallo("the release service did not answer", type(error).__name__)
         return None
-    except ValueError as error:
-        log.debug("Could not check for updates: %s", error)
-        _fallo("the release service did not answer with a release")
+    except ValueError:
+        _fallo("the release service did not answer with a release", "not JSON")
         return None
     release = _parse(payload)
     if release is None:
