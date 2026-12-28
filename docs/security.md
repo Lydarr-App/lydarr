@@ -241,9 +241,6 @@ never downloads or installs anything. It asks at most once every five minutes, a
 when you press **Check now**.
 
 * Turn it off in *Tasks › Check for updates*.
-* The `UPDATE_CHECK_URL` environment variable points it to another address. Left empty,
-  or not starting with `http://` or `https://`, it uses GitHub's. It is a container
-  setting, so it cannot be changed through the API.
 * The address is masked in Lydarr's log.
 
 ### Proxy and certificates

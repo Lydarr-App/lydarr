@@ -76,7 +76,6 @@ Lydarr runs is set in the web interface, the same way it is in Lidarr.
 |---|---|---|
 | `UMASK` | `022` | File mode mask for what Lydarr creates. The default leaves lyric files readable by Lidarr and Plex |
 | `BACKUPS_DIR` | `/config/backups` | Where backups go. Point it at a separate volume so losing `/config` does not take the backups with it |
-| `UPDATE_CHECK_URL` | GitHub's latest-release address for Lydarr | Where *Check for updates* asks for the latest version. Leave it unset unless you run your own service. Empty, or not `http`/`https`, falls back to the default |
 
 `FFMPEG_PATH` and `FFPROBE_PATH` are already set in the image. They are container
 settings on purpose, not something the web interface can change: *Settings › Library ›

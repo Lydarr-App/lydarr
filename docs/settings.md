@@ -285,4 +285,4 @@ Some values are not settings: they describe where Lydarr runs, and only whoever 
 | ffmpeg | Library › Audio reading | `FFMPEG_PATH` |
 | ffprobe | Library › Audio reading | `FFPROBE_PATH` |
 
-The address Check for updates asks (`UPDATE_CHECK_URL`) is also set by the container and is not shown in Settings. See [Installation](installation.md#parameters) for every container variable.
+See [Installation](installation.md#parameters) for the container's parameters.
