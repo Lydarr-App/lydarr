@@ -85,6 +85,17 @@ Backups can stay on the Windows drive, mounted on `/config/backups`; they hold y
 Lidarr API key, and Lydarr cannot make them private there, so keep that Windows folder
 for your user only.
 
+## The new version band does not go away
+
+After an update, *Lydarr was updated to …* means this tab still runs the previous
+interface. Save anything pending and press **Reload**. If the band comes back, something
+between Lydarr and your browser keeps serving the old page:
+
+* reload without the cache (`Ctrl+F5`, or `Cmd+Shift+R` on a Mac), or clear the browser's
+  cache for Lydarr;
+* behind a reverse proxy, check that it does not cache Lydarr's page. Lydarr sends it with
+  `Cache-Control: no-store`, and the proxy has to respect it.
+
 ## An artist gets almost no lyrics, and LRCLIB knows them by another name
 
 Some artists are on LRCLIB under an international or transliterated name: `ВИА Гра` is
@@ -147,6 +158,8 @@ top of every page:
 | *Lidarr is not responding — N failed attempts* | Lidarr did not answer the heartbeat, which runs every minute | See [Lidarr is not responding](#lidarr-is-not-responding) |
 | *… cannot be reached — circuit open after N consecutive failures* | Another service, such as an LRCLIB server, failed several times in a row | Nothing, usually. Requests to it are paused and the work is queued; Lydarr probes it again on its own and carries on when it answers |
 | *… % missing — … files, over the …% threshold* | A full scan found too many files gone at once, and stopped | See [Too many files went missing at once](#too-many-files-went-missing-at-once) |
+| *Lydarr was updated to …* | Lydarr was updated and this tab still runs the previous interface. It reloads on its own once; the band stays if you have unsaved changes, or if the page came back old | See [The new version band does not go away](#the-new-version-band-does-not-go-away) |
+| *This page has an old API key* | Lydarr was reinstalled, or its API key changed, while this tab was open | **Reload** |
 | *The log level is still on debug* (or *trace*) | The log level was raised and has not gone back yet | See [The log level is still raised](#the-log-level-is-still-raised) |
 
 *The library appears to have moved* opens as a window instead of a band: see
@@ -285,6 +298,19 @@ on its own. **Nothing has been changed.**
 their new paths and keeps their lyrics, without moving or rewriting any audio; their
 lyric files follow on the next write. **Not now** closes the window and leaves the
 question open.
+
+### Reconciliation refused to run
+
+Reconciliation matches the disk against Lidarr's catalogue, and the last sync or the last
+scan is missing or did not finish well enough to trust. **Nothing was changed.** The
+message says which one: run *Sync with Lidarr* or *Scan folders* from *System › Tasks*,
+then *Reconciliation*.
+
+### Reconciliation ran on old data
+
+Reconciliation ran, but the last sync or the last scan was more than 24 hours old, so its
+result may be out of date. Check in *System › Tasks* that *Sync with Lidarr* and *Scan
+folders* are on and finishing.
 
 ### Duplicate recordings
 

@@ -11,6 +11,8 @@ It finds lyrics for every track Lidarr knows about and writes them next to the a
 synced lyrics as `.lrc` files and plain lyrics as `.txt` files. It keeps them there when
 Lidarr renames, moves or upgrades your files. It works alongside Lidarr: Lidarr manages the music, Lydarr the lyrics.
 
+![The Coverage page: tracks on disk, split between Lidarr and your own collection](docs/img/coverage.webp)
+
 ## Major Features Include
 
 * Reads your catalogue from Lidarr: canonical names, MusicBrainz IDs and the tracks you
@@ -38,7 +40,7 @@ Lidarr renames, moves or upgrades your files. It works alongside Lidarr: Lidarr 
 ## Quick start
 
 Lydarr runs as a Docker container next to your Lidarr, with the same user and the same
-music mount.
+music mount. The image is for `amd64` (x86-64) machines only.
 
 ```yaml
 services:
@@ -59,6 +61,12 @@ services:
       # - /path/to/my/vinyl:/music_own2
     ports:
       - 8585:8585
+```
+
+Save it as `docker-compose.yml`, with your own paths, and start it from that folder:
+
+```bash
+docker compose up -d lydarr
 ```
 
 Then open `http://<your-server>:8585`. A short assistant connects Lydarr to Lidarr,
@@ -91,7 +99,7 @@ Lyrics come from LRCLIB, a community database, and remain the property of their
 respective rights holders. They are provided for personal use only.
 
 Lydarr is an independent project, not affiliated with, endorsed by or sponsored by
-Lidarr, MusicBrainz or LRCLIB.
+Lidarr, MusicBrainz, LRCLIB or fanart.tv.
 
 ## License
 

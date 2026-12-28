@@ -145,7 +145,7 @@ The folders Lidarr manages, read from Lidarr once the connection is saved, and w
 
 **How your Lidarr is set up**
 
-Once Lydarr can read Lidarr, this card reviews the Lidarr settings that affect your lyrics: whether Lidarr imports `.lrc` files from downloads (which would overwrite yours), whether Lidarr has a recycle bin, whether it removes empty folders, whether it writes audio tags, and whether it scrubs existing tags. Lydarr can fix the ones that can be undone; the rest it only explains. Changing *Write Audio Tags* rewrites the tags of every file and cannot be undone, so Lydarr asks before doing it.
+Once Lydarr can read Lidarr, this card reviews the Lidarr settings that affect your lyrics: whether Lidarr imports `.lrc` files from downloads (which would overwrite yours), whether Lidarr has a recycle bin, whether it removes empty folders, whether it keeps audio tags in sync, and whether it scrubs existing tags. Each one has a switch, and **Apply to Lidarr** makes the changes you turned on. All can be undone except *Keep tags in sync with MusicBrainz*: it makes Lidarr rewrite the tags of every file, so it starts off and Lydarr asks before doing it. See [How it works](how-it-works.md#what-lydarr-changes-in-lidarr).
 
 ## Library
 
@@ -159,7 +159,7 @@ Folders of music that Lidarr does not catalogue. Lydarr scans them and finds the
 
 | Setting | What it does | Default | Range |
 |---|---|---|---|
-| Recycle bin | On, what Lydarr removes waits in the recycle bin until you decide. Off, it is deleted for good, audio and lyric files alike. Turning it off empties it, after telling you how many files and folders will be deleted. It takes effect straight away, without Save. | On | |
+| Recycle bin | On, what Lydarr removes goes to the recycle bin, where you can restore it. The **Clean up** task deletes for good what has been there for more than 7 days. Off, it is deleted for good, audio and lyric files alike. Turning it off empties it, after telling you how many files and folders will be deleted. It takes effect straight away, without Save. | On | |
 | Folder | Where set-aside files go, inside your own collection. You see them in **My Own Collection › Recycle bin**. Without your own folders, Lydarr uses a hidden `.lydarr-recycle` folder in each Lidarr root folder instead. Changing the name does not move what is already there. | `.lydarr-recycle` | |
 | Recycle bin notice | How long a file waits in the recycle bin before Lydarr reminds you of it. The scheduled cleanup normally empties it first; the reminder is there for when that cleanup is not running. | 30 days | 1–3650 days |
 

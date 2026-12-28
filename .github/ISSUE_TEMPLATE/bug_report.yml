@@ -17,6 +17,11 @@ body:
     validations:
       required: true
   - type: input
+    id: lidarr-version
+    attributes:
+      label: Lidarr version
+      description: As shown in Lidarr, under System › Status.
+  - type: input
     id: install
     attributes:
       label: How Lydarr is installed

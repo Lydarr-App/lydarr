@@ -12,34 +12,7 @@ so the two containers have to see your music the same way.
 * **`/config` on a local disk** (see [below](#prefer-a-local-disk-for-config)).
 
 `ffmpeg` and `ffprobe` come inside the image: you do not need to install anything else.
-
-### What it needs
-
-Measured on two libraries on a network share (CIFS), with Lydarr on a four-core virtual
-machine:
-
-| | 860 files | 6,994 files |
-|---|---|---|
-| First scan | about 3.5 minutes | 41 minutes |
-| Later scans | — | 13 seconds |
-| First sync with Lidarr | — | about 100 seconds, 71 artists |
-| Importing the lyric files you already had | — | 90 seconds, 2,415 files |
-
-* **Memory:** about 150 MB of its own, idle or scanning. During the first scan,
-  `docker stats` can show more: it counts the kernel's file cache for the audio being
-  read, which the kernel frees on its own. Lydarr asks the kernel not to keep it, and
-  the peak measured was about 400 MB.
-* **CPU:** the first scan reads every audio file once, with `ffmpeg`, four files at a
-  time, and keeps the cores busy while it runs. Monkey's Audio (APE) files take longer:
-  they are decoded to be recognised. To leave more for the rest of the machine, lower
-  *Parallel readers* in *Settings › Library › Scanning*. After the first scan Lydarr only
-  reads files that changed, and sits idle most of the time.
-* **Disk:** `/config` holds the database, `config.xml`, the logs, the backups and a copy
-  of the artwork. With the 860-file library: a 6 MB database and 100 MB of artwork. Logs
-  stop at about 55 MB (the current file and ten older ones, 5 MB each), and backups are
-  kept for 14 days unless you change *Keep backups for* in *Settings › General*.
-
-The first scan is the long one, and Lydarr can be used while it runs.
+[What it needs](#what-it-needs) has the memory, CPU and disk measured on two libraries.
 
 ## Docker Compose
 
@@ -77,6 +50,8 @@ Start it with:
 ```bash
 docker compose up -d lydarr
 ```
+
+*Compose Up* in VS Code and deploying the stack in Portainer do the same.
 
 Then open `http://your-server:8585` and follow [First start](first-start.md).
 
@@ -154,6 +129,10 @@ Lydarr writes `.lrc` and `.txt` files inside your album folders. With a differen
 `PUID`/`PGID`, Lidarr may be unable to delete those folders when it renames or removes
 an album.
 
+To find them, look at `PUID` and `PGID` in Lidarr's own compose file. If it does not set
+them, run `id <user>` on the host, with the user that owns your music: `uid` is `PUID`
+and `gid` is `PGID`.
+
 At every start the container gives `/config` to `PUID:PGID`. Your music folders are not
 changed: Lydarr needs write access to them as that user.
 
@@ -182,6 +161,34 @@ reliable, and a database can get corrupted. On a Windows drive it is also slow: 
 
 If you want your backups somewhere else, mount that folder on `/config/backups`, or set
 `BACKUPS_DIR` to a separate volume.
+
+## What it needs
+
+Measured on two libraries on a network share (CIFS), with Lydarr on a four-core virtual
+machine:
+
+| | 860 files | 6,994 files |
+|---|---|---|
+| First scan | about 3.5 minutes | 41 minutes |
+| Later scans | — | 13 seconds |
+| First sync with Lidarr | — | about 100 seconds, 71 artists |
+| Importing the lyric files you already had | — | 90 seconds, 2,415 files |
+
+* **Memory:** about 150 MB of its own, idle or scanning. During the first scan,
+  `docker stats` can show more: it counts the kernel's file cache for the audio being
+  read, which the kernel frees on its own. Lydarr asks the kernel not to keep it, and
+  the peak measured was about 400 MB.
+* **CPU:** the first scan reads every audio file once, with `ffmpeg`, four files at a
+  time, and keeps the cores busy while it runs. Monkey's Audio (APE) files take longer:
+  they are decoded to be recognised. To leave more for the rest of the machine, lower
+  *Parallel readers* in *Settings › Library › Scanning*. After the first scan Lydarr only
+  reads files that changed, and sits idle most of the time.
+* **Disk:** `/config` holds the database, `config.xml`, the logs, the backups and a copy
+  of the artwork. With the 860-file library: a 6 MB database and 100 MB of artwork. Logs
+  stop at about 55 MB (the current file and ten older ones, 5 MB each), and backups are
+  kept for 14 days unless you change *Keep backups for* in *Settings › General*.
+
+The first scan is the long one, and Lydarr can be used while it runs.
 
 ## Next steps
 

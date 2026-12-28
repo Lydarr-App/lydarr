@@ -192,8 +192,8 @@ your music is found. It closes the setup and starts the first pass in the backgr
 The first pass has three parts, and a band at the top shows that it is running, with a
 link to *Tasks*:
 
-1. **Reading Lidarr's catalogue**: your artists, albums and tracks. Artists appear in
-   *Library* as they arrive.
+1. **Reading Lidarr's catalogue**: your artists, albums and tracks. They appear in
+   *Artists* as they arrive.
 2. **Scanning your files**: Lydarr fingerprints every audio file by its audio stream,
    so it recognises the file after Lidarr renames or moves it. This is the long part;
    *Tasks* shows it as *Reading & hashing files*.

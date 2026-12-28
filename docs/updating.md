@@ -22,12 +22,12 @@ All releases and their notes are on
 ## The image
 
 The image is `ghcr.io/lydarr-app/lydarr`, for `linux/amd64`. Each release is published
-with its version number as the tag, such as `1.1.0`, and as `latest`.
+with its version number as the tag, such as `1.1.1`, and as `latest`.
 
 | Tag | Use it when |
 |---|---|
 | `latest` | You want every new release when you pull |
-| a version, such as `1.1.0` | You want to choose when to move to the next one |
+| a version, such as `1.1.1` | You want to choose when to move to the next one |
 
 ## Update with Docker Compose
 
@@ -35,6 +35,10 @@ with its version number as the tag, such as `1.1.0`, and as `latest`.
 docker compose pull lydarr
 docker compose up -d lydarr
 ```
+
+`pull` only downloads the new image: the **old version keeps running** until `up -d`
+recreates the container. *Compose Up* in VS Code does that second step, and so does
+updating the stack in Portainer with the option to pull the image again.
 
 With a version tag, change the tag in your compose file first, then run the same two
 commands.
