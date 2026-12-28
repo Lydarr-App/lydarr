@@ -68,7 +68,7 @@ async def restore_backup(name: str) -> dict[str, Any]:
     if quien is None:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "Nothing would start Lydarr again here, and a restore is applied when it starts. Restore it by hand, as the README explains.",
+            "Nothing would start Lydarr again here, and a restore is applied when it starts. Restore it by hand, as docs/updating.md explains.",
         )
     if reinicio.restart_requested():
         raise HTTPException(

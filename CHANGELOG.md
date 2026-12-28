@@ -4,6 +4,27 @@ All notable changes to Lydarr are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Lydarr uses
 [semantic versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-24
+
+### Changed
+
+- Artwork that Lidarr does not hand over comes straight from where Lidarr found it,
+  fanart.tv or Cover Art Archive, instead of through Lidarr's image server.
+- Lyrics Review lists its cases by artist, album and title, and deciding one moves on to
+  the next. Search now stays on the case, to show what it found.
+- Choose another… shows each candidate's album, duration and LRCLIB number, and whether
+  its lyric is the same as the one in use.
+- The documentation is split into pages under [docs](docs/), with a short README.
+
+### Fixed
+
+- Lyrics Review no longer puts lyrics of this same recording under Another Version when
+  LRCLIB's duration is two seconds off.
+- After an update, an open tab reloads into the new version by itself, or shows a band
+  with Reload if something is unsaved. Coming from 1.1.0, reload once by hand.
+- Five texts in the interface pointed to the wrong place or named a service Lydarr does
+  not use.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

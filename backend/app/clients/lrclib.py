@@ -96,6 +96,10 @@ def circuit_name(url: str) -> str:
     return f"LRCLIB {server_label(url)}{ruta}"
 
 
+def lrclib_seconds(duration_s: float) -> int:
+    return int(round(duration_s))
+
+
 @dataclass(frozen=True, slots=True)
 class LrclibLyrics:
     id: int
@@ -178,7 +182,7 @@ class LrclibClient:
         if album_name:
             params["album_name"] = album_name
         if duration_s is not None:
-            params["duration"] = int(round(duration_s))
+            params["duration"] = lrclib_seconds(duration_s)
         payload = await self._request("/api/get", params=params)
         return _parse(payload) if isinstance(payload, dict) else None
 

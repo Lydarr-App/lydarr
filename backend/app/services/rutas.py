@@ -516,7 +516,7 @@ def validate_within_root(
                 "Path rejected, it is not under any resolved root folder: %r", str(path)
             )
             raise PathValidationError(
-                f"{path} is not under any root folder Lydarr can resolve. Check Settings, Library, Root folders."
+                f"{path} is not under any root folder Lydarr can resolve. Check Settings, Lidarr, Root folders."
             )
         root_value = propia
     for value in (path, root_value):

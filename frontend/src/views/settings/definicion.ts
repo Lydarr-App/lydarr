@@ -230,7 +230,7 @@ export const SUBPAGES: Subpage[] = [
                     {
                         key: 'outbound_proxy',
                         label: 'Proxy',
-                        note: 'Only if your network does not let Lydarr out directly. Used for Lidarr, LRCLIB and MusicBrainz.',
+                        note: 'Only if your network does not let Lydarr out directly. Used for every outgoing connection: Lidarr, LRCLIB, Plex, cover images and the update check.',
                         control: { kind: 'text', placeholder: 'http://user:pass@proxy:3128' },
                     },
                 ],

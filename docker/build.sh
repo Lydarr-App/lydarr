@@ -33,6 +33,7 @@ VERSION_TAG=$(git -C "$raiz" describe --tags --exact-match HEAD 2>/dev/null || e
 
 docker build \
     --platform linux/amd64 \
+    --provenance=false \
     -f "$raiz/docker/Dockerfile" \
     --build-arg VERSION_BUILD="$VERSION_BUILD" \
     --build-arg GIT_SHA="$GIT_SHA" \

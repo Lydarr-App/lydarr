@@ -109,11 +109,7 @@ function agrupar(items: ReviewCase[]): {
         grupo.items.push(item);
         porArtista.set(clave, grupo);
     }
-    const grupos = [...porArtista.values()].sort((a, b) => b.items.length - a.items.length || a.artist.localeCompare(b.artist));
-    for (const grupo of grupos) {
-        grupo.items.sort((a, b) => (a.checked_at ?? '').localeCompare(b.checked_at ?? ''));
-    }
-    return grupos;
+    return [...porArtista.values()];
 }
 const EVIDENCE_LABEL: Record<string, string> = {
     review: 'LRCLIB response',
@@ -407,9 +403,10 @@ export function Review() {
             setEligiendo(true);
             return;
         }
+        const indice = visibles.findIndex((item) => item.id === active.id);
+        const siguiente = visibles[indice + 1]?.id ?? null;
         if (decision === ACTIONS.pending.value) {
-            const indice = visibles.findIndex((item) => item.id === active.id);
-            setSelected(visibles[indice + 1]?.id ?? visibles[0]?.id ?? null);
+            setSelected(siguiente ?? visibles[0]?.id ?? null);
             return;
         }
         await run(async () => {
@@ -430,7 +427,7 @@ export function Review() {
             else {
                 setAviso(null);
             }
-            setSelected(null);
+            setSelected(decision === ACTIONS.search_now.value ? active.id : siguiente);
             queue.reload();
         });
     }

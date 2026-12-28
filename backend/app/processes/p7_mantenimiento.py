@@ -789,6 +789,7 @@ async def reconcile_state() -> MaintenanceResult:
         "rejected": 0,
         "foreign_txt": 0,
         "discarded_old": 0,
+        "version_doubts_revised": 0,
         "validated": 0,
         "invalid": 0,
         "skipped_root_down": 0,
@@ -806,6 +807,7 @@ async def reconcile_state() -> MaintenanceResult:
         await _capture_external_edits(counts)
         await _note_foreign_txt(counts)
         await _report_old_discards(counts)
+        await _revise_version_doubts(counts)
         if await _le_toca(TASK_VALIDATE_LRC):
             _absorb(
                 await validate_lrc_files(),
@@ -864,6 +866,39 @@ async def _requeue_missing_lrc(counts: dict[str, int]) -> None:
             )
         )
     counts["queued_rewrite"] += await p3.requeue_missing_on_disk(file_ids)
+
+
+async def _revise_version_doubts(counts: dict[str, int]) -> None:
+    async with session_scope() as session:
+        letras = list(
+            await session.scalars(
+                select(Lyrics).where(
+                    Lyrics.version_doubt.is_not(None),
+                    Lyrics.id.not_in(
+                        select(FileLyrics.lyrics_id).where(
+                            FileLyrics.duration_gap_s.is_not(None)
+                        )
+                    ),
+                )
+            )
+        )
+        for letra in letras:
+            pedido = await p4_letras.request_of_lyric(session, letra)
+            if pedido.duration_suspect or not pedido.duration_s:
+                continue
+            ahora = version_doubt(
+                letra.synced_content, pedido.duration_s, letra.lrclib_duration_s
+            )
+            if ahora == letra.version_doubt:
+                continue
+            log.info(
+                'Version doubt of "%s — %s" is now %s',
+                letra.artist,
+                letra.title,
+                ahora.value if ahora else "cleared: the lyric fits this audio",
+            )
+            letra.version_doubt = ahora
+            counts["version_doubts_revised"] += 1
 
 
 async def _hand_over_existing_link(

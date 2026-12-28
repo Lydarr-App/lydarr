@@ -11,6 +11,7 @@ from app.clients.lrclib import (
     LrclibServers,
     LrclibUnavailable,
     entry_url,
+    lrclib_seconds,
     server_label,
 )
 from app.core.circuito import CircuitBreaker
@@ -35,11 +36,11 @@ from app.db.enums import (
 from app.db.models import File, FileLyrics, Lyrics
 from app.db.models.lyrics import awaiting_decision
 from app.processes.p4_letras import (
-    LyricRequest,
     fresh_candidates,
     has_lyric,
     passes_validation,
     rejected_ids,
+    request_of_lyric,
     without_filler,
 )
 from app.services import credenciales
@@ -128,7 +129,12 @@ async def review_queue(
         await session.scalars(
             select(Lyrics)
             .where(condition)
-            .order_by(Lyrics.checked_at.desc())
+            .order_by(
+                Lyrics.artist_norm,
+                func.lower(Lyrics.album),
+                Lyrics.title_norm,
+                Lyrics.id,
+            )
             .limit(page.limit)
             .offset(page.offset)
         )
@@ -279,25 +285,6 @@ async def _misaligned_pairs(session: Session, page: Pagination) -> dict[str, Any
     }
 
 
-async def _peticion(session: Session, row: Lyrics) -> LyricRequest:
-    archivos = list(
-        await session.scalars(
-            select(File)
-            .join(FileLyrics, FileLyrics.file_id == File.id)
-            .where(FileLyrics.lyrics_id == row.id, File.status == FileStatus.PRESENT)
-            .order_by(File.id)
-        )
-    )
-    primero = archivos[0] if archivos else None
-    return LyricRequest(
-        artist=row.artist,
-        title=row.title,
-        album=row.album,
-        duration_s=(primero.duration_s if primero else None) or row.duration_s,
-        duration_suspect=any((archivo.duration_suspect for archivo in archivos)),
-    )
-
-
 def _caso_en_cola(row: Lyrics | None) -> Lyrics:
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Case not found")
@@ -372,7 +359,7 @@ async def pick_lyrics(
 
 
 async def _candidatos(session: Session, row: Lyrics) -> dict[str, Any]:
-    peticion = await _peticion(session, row)
+    peticion = await request_of_lyric(session, row)
     rechazados = rejected_ids(row.rejected_lrclib_ids)
     alias = await aliases_for(session, peticion.artist)
     try:
@@ -395,7 +382,7 @@ async def _candidatos(session: Session, row: Lyrics) -> dict[str, Any]:
                 "duration_s": c.entry.duration_s,
                 "gap_s": None
                 if c.entry.duration_s is None
-                else round(c.entry.duration_s - peticion.duration_s, 1),
+                else round(c.entry.duration_s - lrclib_seconds(peticion.duration_s), 1),
                 "synced": without_filler(c.entry).synced_lyrics,
                 "plain": without_filler(c.entry).plain_lyrics,
                 "instrumental": c.entry.instrumental,
@@ -636,7 +623,7 @@ async def _decidir_procedencia(
     row.provenance_doubt = None
     if decision == "not_mine":
         row.source = LyricsSource.IMPORT
-        peticion = await _peticion(session, row)
+        peticion = await request_of_lyric(session, row)
         row.version_doubt = version_doubt(
             row.synced_content,
             peticion.duration_s,
@@ -750,7 +737,7 @@ async def _elegir(
 ) -> None:
     if lrclib_id is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a candidate first.")
-    peticion = await _peticion(session, row)
+    peticion = await request_of_lyric(session, row)
     try:
         async with LrclibServers(factory=LrclibClient) as lrclib:
             entrada = await lrclib.first(lambda cliente: cliente.get_by_id(lrclib_id))

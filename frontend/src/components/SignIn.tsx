@@ -6,7 +6,7 @@ import { useAction } from '../hooks/useAction';
 import { UI_VERSION } from '../version';
 const OLVIDO: Record<'except_local' | 'always', string> = {
     except_local: 'Forgot it? From one of your networks Lydarr opens without a password, and you can set a new one in Settings, General, Security.',
-    always: 'Forgot it? With the API key you can set a new one through the API; without it, see “Locked out” in Lydarr’s README.',
+    always: 'Forgot it? With the API key you can set a new one through the API; without it, see “Locked out” in Lydarr’s docs/security.md.',
 };
 interface Props {
     onSignedIn: () => void;

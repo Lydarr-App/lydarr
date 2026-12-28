@@ -46,7 +46,7 @@ from app.services.normalizacion import (
     strip_trailing_suffixes,
     title_matches,
 )
-from app.services.otra_version import version_doubt
+from app.services.otra_version import length_differs, version_doubt
 from app.services.tareas import report_progress, request_coverage_snapshot, task_run
 from app.services.traza import (
     FAIL,
@@ -520,6 +520,25 @@ async def lyric_identity_of(session: AsyncSession, item: File) -> LyricRequest |
     )
 
 
+async def request_of_lyric(session: AsyncSession, row: Lyrics) -> LyricRequest:
+    archivos = list(
+        await session.scalars(
+            select(File)
+            .join(FileLyrics, FileLyrics.file_id == File.id)
+            .where(FileLyrics.lyrics_id == row.id, File.status == FileStatus.PRESENT)
+            .order_by(File.id)
+        )
+    )
+    primero = archivos[0] if archivos else None
+    return LyricRequest(
+        artist=row.artist,
+        title=row.title,
+        album=row.album,
+        duration_s=(primero.duration_s if primero else None) or row.duration_s,
+        duration_suspect=any((archivo.duration_suspect for archivo in archivos)),
+    )
+
+
 async def _build_request(session: AsyncSession, item: File) -> LyricRequest | None:
     track: Track | None = None
     album: Album | None = None
@@ -975,7 +994,7 @@ def _synced_that_fits(
     for candidate in valid:
         if candidate.duration_s is None or not _words(candidate.synced_lyrics):
             continue
-        if abs(candidate.duration_s - request.duration_s) > tolerance_s:
+        if length_differs(candidate.duration_s, request.duration_s):
             continue
         if _runs_past_the_end(candidate.synced_lyrics, request, tolerance_s):
             continue
@@ -1117,7 +1136,7 @@ def _no_synced_fits(
         return (
             f"{len(valid)} passed artist and title validation, none with a synced lyric"
         )
-    if abs(lengths[0] - request.duration_s) <= tolerance_s:
+    if not length_differs(lengths[0], request.duration_s):
         return f"{len(valid)} passed artist and title validation, but the synced lyric of this length runs past the end of this file's {request.duration_s:.0f} s — another version"
     return f"{len(valid)} passed artist and title validation, but no synced lyric is within {tolerance_s:g} s of this file's {request.duration_s:.0f} s — the closest is {lengths[0]} s, another version"
 

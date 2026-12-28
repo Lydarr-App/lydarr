@@ -8,6 +8,7 @@ import { Sidebar } from './components/Sidebar';
 import { SignIn } from './components/SignIn';
 import { StatusBands } from './components/StatusBands';
 import { WhatsNewOnStart } from './components/WhatsNew';
+import { NewVersionBand } from './components/NewVersionBand';
 import { opensOnItsOwn } from './components/primeraPartida';
 import { useAccent } from './hooks/useAccent';
 import { useCollapsed } from './hooks/useCollapsed';
@@ -99,6 +100,7 @@ export function App() {
                     Reload
                   </button>
                 </div>)}
+              <NewVersionBand serverVersion={health.data?.version}/>
               <StatusBands health={health.data} setup={setup.data}/>
             </ShellBoundary>
             

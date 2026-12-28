@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+const sinGuardar = new Set<symbol>();
+export function hasUnsavedChanges(): boolean {
+    return sinGuardar.size > 0;
+}
 interface Guard {
     target: string | null;
     stay: () => void;
@@ -51,9 +55,14 @@ export function useUnsavedGuard({ dirty, origin, inside = (hash) => hash === ori
     useEffect(() => {
         if (!dirty)
             return;
+        const yo = Symbol();
+        sinGuardar.add(yo);
         const onBeforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
         window.addEventListener('beforeunload', onBeforeUnload);
-        return () => window.removeEventListener('beforeunload', onBeforeUnload);
+        return () => {
+            sinGuardar.delete(yo);
+            window.removeEventListener('beforeunload', onBeforeUnload);
+        };
     }, [dirty]);
     const go = useCallback(() => {
         const intended = target;

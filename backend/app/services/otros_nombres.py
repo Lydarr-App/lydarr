@@ -18,6 +18,7 @@ from app.services.normalizacion import (
     strip_trailing_suffixes,
     title_matches,
 )
+from app.services.otra_version import length_differs
 
 log = get_logger("Aliases")
 _SE_REPITE = 2
@@ -128,8 +129,7 @@ async def find_other_names(
             ):
                 if (
                     entrada.duration_s is not None
-                    and abs(entrada.duration_s - duracion)
-                    <= ajustes.lyrics_reuse_tolerance_s
+                    and (not length_differs(entrada.duration_s, duracion))
                     and has_lyric(entrada)
                     and title_matches(titulo, entrada.track_name)
                     and (not artist_matches(hint.artist, entrada.artist_name))

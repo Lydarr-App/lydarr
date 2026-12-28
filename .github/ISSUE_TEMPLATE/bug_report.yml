@@ -1,0 +1,54 @@
+name: Bug report
+description: Something in Lydarr does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security problem?** Do not open an issue: see [SECURITY.md](https://github.com/lydarr-app/lydarr/blob/main/SECURITY.md).
+
+        **Never paste API keys or tokens**: not Lydarr's API key, not your Lidarr API key, not your Plex token. Lydarr already masks the keys it knows in its logs, but read the log before you paste it.
+  - type: input
+    id: version
+    attributes:
+      label: Lydarr version
+      description: As shown in System › About.
+      placeholder: "1.1.1"
+    validations:
+      required: true
+  - type: input
+    id: install
+    attributes:
+      label: How Lydarr is installed
+      description: Docker, the host, and the architecture.
+      placeholder: "Docker on Debian 12, amd64"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to …
+        2. Click …
+        3. See …
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: From System › Logs, around the time it happened. Check it for keys and tokens first.
+      render: text

@@ -88,7 +88,7 @@ export function Backup() {
         {!puedeRestaurar && (<>
             {' '}
             <strong>Nothing would start Lydarr again here</strong>, so restoring from this page is
-            off; the README explains how to do it by hand.
+            off; docs/updating.md explains how to do it by hand.
           </>)}
       </div>
 

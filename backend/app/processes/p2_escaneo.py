@@ -343,7 +343,7 @@ async def _scan_all_roots(*, accept_missing: bool) -> ScanResult:
         fallo = ScanResult(
             status=RunStatus.ABORTED,
             full_scan=True,
-            message="No root folder could be resolved, so there is nothing to walk. Nothing was marked. Check Settings, Library, Root folders.",
+            message="No root folder could be resolved, so there is nothing to walk. Nothing was marked. Check Settings, Lidarr, Root folders.",
         )
         log.error("Scan aborted without marking anything: %s", fallo.message)
         return await _finish(fallo, message_key=MESSAGE_ROOT_UNAVAILABLE)

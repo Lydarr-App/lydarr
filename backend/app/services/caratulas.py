@@ -19,7 +19,14 @@ COVER_PATH = re.compile(
     "^(?P<albums>Albums/)?(?P<id>\\d+)/(?P<name>[A-Za-z0-9_-]+\\.(?:jpg|jpeg|png|webp))$",
     re.IGNORECASE | re.ASCII,
 )
-REMOTE_COVER_HOST = "images.lidarr.audio"
+REMOTE_COVER_PREFIX = "https://images.lidarr.audio/cache/"
+REMOTE_COVER_HOSTS = frozenset({"assets.fanart.tv", "coverartarchive.org"})
+_REDIRECTS = {
+    "coverartarchive.org": re.compile(
+        "(?:archive\\.org|(?:dn|ia)\\d{1,8}\\.(?:ca|us)\\.archive\\.org)", re.ASCII
+    )
+}
+_MAX_REDIRECTS = 3
 _TIMEOUT_S = 10.0
 
 
@@ -142,46 +149,82 @@ async def _ask(
     lidarr: bool = True,
 ) -> tuple[FetchedCover, bool]:
     circuit = get_circuit(CIRCUIT_NAME) if lidarr else None
-    origen = "Lidarr" if lidarr else REMOTE_COVER_HOST
+    url = httpx.URL(url)
+    origen = "Lidarr" if lidarr else url.host
     quien = acotado(f"{label} ({path})" if label else path)
-    tope = get_app_settings().cover_max_size_kb * 1024
     try:
-        async with client.stream(
-            "GET", url, headers=headers, timeout=timeout_s
-        ) as response:
-            if circuit is not None:
-                circuit.record_success()
-            tipo = response.headers.get("content-type", "").lower()
-            if response.status_code != httpx.codes.OK or not tipo.startswith("image/"):
-                if not lidarr:
-                    log.warning(
-                        "Could not fetch the cover of %s from %s: it answered %d %s, not an image",
-                        quien,
-                        origen,
-                        response.status_code,
-                        acotado(tipo) or "with no content type",
-                    )
+        for _ in range(_MAX_REDIRECTS + 1):
+            async with client.stream(
+                "GET", url, headers=headers, timeout=timeout_s, follow_redirects=False
+            ) as response:
+                if circuit is not None:
+                    circuit.record_success()
+                if lidarr or not response.is_redirect:
+                    return await _read(response, quien, origen, lidarr=lidarr)
+                destino = _next_hop(origen, url, response.headers["location"])
+            if destino is None:
+                log.warning(
+                    "Could not fetch the cover of %s from %s: it redirected outside its own servers",
+                    quien,
+                    origen,
+                )
                 return (FetchedCover(None), True)
-            partes: list[bytes] = []
-            leido = 0
-            async for trozo in response.aiter_bytes():
-                leido += len(trozo)
-                if leido > tope:
-                    log.warning(
-                        "The cover of %s from %s is over the %d KB limit, so it was not kept. Raise Largest cover shown in Settings, Library, Scanning if this is normal.",
-                        quien,
-                        origen,
-                        get_app_settings().cover_max_size_kb,
-                    )
-                    return (FetchedCover(None), False)
-                partes.append(trozo)
+            url = destino
+        log.warning(
+            "Could not fetch the cover of %s from %s: more than %d redirects",
+            quien,
+            origen,
+            _MAX_REDIRECTS,
+        )
+        return (FetchedCover(None), True)
+    except UnicodeError:
+        if not lidarr:
+            log.warning(
+                "Could not fetch the cover of %s from %s: it redirected to a malformed address",
+                quien,
+                origen,
+            )
+        return (FetchedCover(None), True)
     except httpx.RequestError as error:
         (log.debug if lidarr else log.warning)(
-            "Could not fetch the cover of %s from %s: %s", quien, origen, error
+            "Could not fetch the cover of %s from %s: %s",
+            quien,
+            origen,
+            acotado(str(error)),
         )
         if circuit is not None:
             circuit.record_failure(f"{type(error).__name__} fetching a cover")
         return (FetchedCover(None, unreachable=True), False)
+
+
+async def _read(
+    response: httpx.Response, quien: str, origen: str, *, lidarr: bool
+) -> tuple[FetchedCover, bool]:
+    tipo = response.headers.get("content-type", "").lower()
+    if response.status_code != httpx.codes.OK or not tipo.startswith("image/"):
+        if not lidarr:
+            log.warning(
+                "Could not fetch the cover of %s from %s: it answered %d %s, not an image",
+                quien,
+                origen,
+                response.status_code,
+                acotado(tipo) or "with no content type",
+            )
+        return (FetchedCover(None), True)
+    tope_kb = get_app_settings().cover_max_size_kb
+    partes: list[bytes] = []
+    leido = 0
+    async for trozo in response.aiter_bytes():
+        leido += len(trozo)
+        if leido > tope_kb * 1024:
+            log.warning(
+                "The cover of %s from %s is over the %d KB limit, so it was not kept. Raise Largest cover shown in Settings, Library, Scanning if this is normal.",
+                quien,
+                origen,
+                tope_kb,
+            )
+            return (FetchedCover(None), False)
+        partes.append(trozo)
     if not lidarr:
         log.info(
             "Fetched the cover of %s from %s, as Lidarr would not serve it",
@@ -192,17 +235,45 @@ async def _ask(
 
 
 def _remote_cover_url(url: str | None) -> httpx.URL | None:
-    if not url:
+    if not url or not url.startswith(REMOTE_COVER_PREFIX):
         return None
-    try:
-        original = httpx.URL(url)
-    except httpx.InvalidURL:
-        return None
-    if original.scheme != "https" or original.userinfo:
-        return None
-    if original.host != REMOTE_COVER_HOST or original.port is not None:
+    original = _safe_url(url[len(REMOTE_COVER_PREFIX) :])
+    if original is None or original.host not in REMOTE_COVER_HOSTS:
         return None
     return original
+
+
+def _safe_url(url: str) -> httpx.URL | None:
+    if _raw_authority_unsafe(url):
+        return None
+    try:
+        parsed = httpx.URL(url)
+        parsed.host
+    except (httpx.InvalidURL, UnicodeError):
+        return None
+    if parsed.scheme != "https" or parsed.userinfo:
+        return None
+    return parsed
+
+
+def _raw_authority_unsafe(url: str) -> bool:
+    _, separador, resto = url.partition("//")
+    if not separador:
+        return False
+    return ":" in re.split("[/?#]", resto, maxsplit=1)[0]
+
+
+def _next_hop(origen: str, actual: httpx.URL, location: str) -> httpx.URL | None:
+    permitidos = _REDIRECTS.get(origen)
+    if permitidos is None or _raw_authority_unsafe(location):
+        return None
+    try:
+        destino = _safe_url(str(actual.join(location)))
+    except (httpx.InvalidURL, UnicodeError):
+        return None
+    if destino is None or not permitidos.fullmatch(destino.host):
+        return None
+    return destino
 
 
 def _cover_paths(path: str) -> tuple[str, str] | None:
@@ -234,7 +305,8 @@ def _split(url: str) -> tuple[str, str | None]:
 
 __all__ = [
     "COVER_PATH",
-    "REMOTE_COVER_HOST",
+    "REMOTE_COVER_HOSTS",
+    "REMOTE_COVER_PREFIX",
     "FetchedCover",
     "cache_images",
     "fetch_cover",

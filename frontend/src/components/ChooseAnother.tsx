@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client';
 import { errorText } from '../hooks/useAction';
 import { useRecycleBin } from '../hooks/useRecycleBin';
@@ -7,6 +7,7 @@ import { goesAway } from './papelera';
 import { ErrorPanel } from './ErrorPanel';
 import { LyricPreview } from './LyricPreview';
 import { MiniPlayer } from './MiniPlayer';
+import { mismaLetra, type Letra } from './mismaLetra';
 import { clock } from './marcas';
 import { countOf } from '../services/cifras';
 export interface Candidate {
@@ -66,6 +67,16 @@ function tipoDe(candidato: Candidate): string {
 }
 const conLetra = (candidato: Candidate) => Boolean(candidato.synced || candidato.plain);
 const eligible = (candidato: Candidate) => candidato.valid && !candidato.current && conLetra(candidato);
+function rotuloDe(candidato: Candidate, enUso: Letra | null | undefined): string {
+    const partes = [
+        `Selected: ${candidato.album ?? 'no album'}`,
+        clock(candidato.duration_s),
+        `lrclib #${candidato.lrclib_id}`,
+    ];
+    if (mismaLetra(candidato, enUso))
+        partes.push('same lyric as in use');
+    return partes.join(' · ');
+}
 function diferencia(gap: number | null): string {
     if (gap === null)
         return '';
@@ -126,6 +137,7 @@ export function ChooseAnother({ lyricsId, scope = 'review', inUse: dada, fileId,
         };
     }, [rutas.candidates]);
     const candidato = datos?.items.find((c) => c.lrclib_id === elegido) ?? null;
+    const rotulo = useMemo(() => (candidato ? rotuloDe(candidato, inUse) : ''), [candidato, inUse]);
     const noCuadra = Boolean(candidato?.synced) && !candidato?.fits;
     async function elegir() {
         if (!candidato || !eligible(candidato) || enviando)
@@ -192,7 +204,7 @@ export function ChooseAnother({ lyricsId, scope = 'review', inUse: dada, fileId,
 
         <div className="choose-lyrics">
           <LyricPreview text={inUse?.synced || inUse?.plain || null} synced={Boolean(inUse?.synced)} limit={datos?.duration_s ?? null} label="In use now"/>
-          {candidato && (<LyricPreview text={candidato.synced || candidato.plain} synced={Boolean(candidato.synced)} limit={datos?.duration_s ?? null} label={`${candidato.artist} — ${candidato.title}`} at={suena}>
+          {candidato && (<LyricPreview text={candidato.synced || candidato.plain} synced={Boolean(candidato.synced)} limit={datos?.duration_s ?? null} label={rotulo} at={suena}>
               
               {fileId != null && (<MiniPlayer key={fileId} fileId={fileId} duration={datos?.duration_s} onTime={setSuena}/>)}
               <div className="choose-link mono">

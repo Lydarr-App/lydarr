@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.1.1",
+    "date": "2026-12-24",
+    "new": [
+      "Artwork that Lidarr does not hand over comes straight from where Lidarr found it, fanart.tv or Cover Art Archive, instead of through Lidarr's image server.",
+      "The documentation is split into pages under docs, with a short README."
+    ],
+    "fixed": [
+      "Lyrics Review no longer sends synced lyrics to Another Version when their length differs from your file by about two seconds: LRCLIB already counts those as the same version.",
+      "Lyrics Review goes through its cases in order, by artist, album and title, and deciding one moves on to the next. Search now stays on the case, to show what it found.",
+      "Choose another… names the candidate shown under the lyric in use, with its album, length and LRCLIB number, and says when its lyric is the same as yours.",
+      "After an update, an open Lydarr page reloads itself to the new version, so What's new shows up without pressing F5. With unsaved changes it waits, and says so.",
+      "Five texts in the interface pointed to the wrong place or named a service Lydarr does not use."
+    ]
+  },
+  {
     "version": "1.1.0",
     "date": "2026-12-23",
     "new": [
